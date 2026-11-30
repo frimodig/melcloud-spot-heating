@@ -22,6 +22,8 @@ weekend = [["00:00", 21.0]]
 # The base temperature the price rules shift around. Weekday = Mon-Fri, weekend = Sat-Sun. Each
 # entry ["HH:MM", C] stays active until the next one; every day starts with its own 00:00 entry.
 # A schedule with a cooler night and empty daytime saves more: see config.local.example.toml.
+# The page's base temperature (the BASE_TEMP file, `--control base`) moves every entry by the same
+# amount, so the warmest one is the temperature chosen there.
 [schedule]
 weekday = [["00:00", 21.0]]
 weekend = [["00:00", 21.0]]

@@ -35,6 +35,7 @@ PAUSE_FILE = APP_DIR / "PAUSE"
 # Maintenance mode: every unit powered off until cancelled. "switch-off" = the next run powers them off,
 # "off" = they are off and the controller leaves them alone, "resume" = the next run powers them on again.
 MAINTENANCE_FILE = APP_DIR / "MAINTENANCE"
+BASE_TEMP_FILE = APP_DIR / "BASE_TEMP"  # e.g. "21.0": the schedule moved so its warmest entry is this
 AWAY_FILE = APP_DIR / "AWAY"
 SEASON_FILE = APP_DIR / "SEASON"    # "heat" or "cool"; missing or unreadable = heat (the safe default)
 HOLIDAY_FILE = APP_DIR / "HOLIDAY"  # weekend schedule every day (school holidays)
@@ -104,6 +105,76 @@ def load_config(path: Path, local: Optional[Path] = None) -> dict:
         cfg["weather"]["enabled"] = False
         cfg.setdefault("solar", {})["enabled"] = False
     return cfg
+
+
+def schedule_top(cfg: dict) -> float:
+    """The schedule's warmest entry, weekday or weekend: the base temperature the config gives."""
+    return max(float(temp) for key in ("weekday", "weekend") for _, temp in cfg["schedule"][key])
+
+
+def read_base_temp(path: Path, cfg: dict) -> Optional[float]:
+    """BASE_TEMP file: the base temperature chosen on the page, or None (the config's). A number
+    outside [limits] min_temp..max_temp, off the setpoint step, or unreadable is ignored with an error,
+    so a typo can't leave the house cold."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        log.error("BASE_TEMP file is unreadable, using the schedule as configured")
+        return None
+    try:
+        temp = float(text)
+    except ValueError:
+        temp = None
+    if temp is None or not base_temp_allowed(temp, cfg):
+        lim = cfg["limits"]
+        log.error("BASE_TEMP file says %r, not %g-%g C in steps of %g: using the schedule as configured",
+                  text[:40], lim["min_temp"], lim["max_temp"], lim["step"])
+        return None
+    return temp
+
+
+def base_temp_allowed(temp: float, cfg: dict) -> bool:
+    lim = cfg["limits"]
+    steps = temp / lim["step"]
+    return lim["min_temp"] <= temp <= lim["max_temp"] and abs(steps - round(steps)) < 1e-9
+
+
+def with_base_temp(cfg: dict) -> dict:
+    """The config with every [schedule] entry moved by the same amount, so the warmest is the base
+    temperature in the BASE_TEMP file; unchanged without one. The floors and the other fixed
+    temperatures ([limits], [nobody_home], [normal], [pause], [baseline]) stay as they are."""
+    base = read_base_temp(BASE_TEMP_FILE, cfg)
+    if base is None:
+        return cfg
+    shift = base - schedule_top(cfg)
+    moved = {key: [[hhmm, float(temp) + shift] for hhmm, temp in cfg["schedule"][key]]
+             for key in ("weekday", "weekend")}
+    return {**cfg, "schedule": {**cfg["schedule"], **moved}}
+
+
+def set_base_temp(value: str, cfg: dict) -> int:
+    """--control base <C>|default: the base temperature (the schedule's warmest entry) from now on."""
+    if value == "default":
+        BASE_TEMP_FILE.unlink(missing_ok=True)
+        print(f"BASE_TEMP removed: the schedule as configured (warmest {schedule_top(cfg):g} C)")
+        return 0
+    try:
+        temp = float(value)
+    except ValueError:
+        temp = None
+    if temp is None or not base_temp_allowed(temp, cfg):
+        lim = cfg["limits"]
+        print(f"--control base takes default or {lim['min_temp']:g}-{lim['max_temp']:g} in steps of "
+              f"{lim['step']:g}, not {value!r}")
+        return 2
+    if temp == schedule_top(cfg):
+        BASE_TEMP_FILE.unlink(missing_ok=True)   # the default: nothing to remember
+    else:
+        BASE_TEMP_FILE.write_text(f"{temp:.1f}\n", encoding="utf-8")
+    print(f"BASE_TEMP {temp:g} C: the schedule moves by {temp - schedule_top(cfg):+g} C from the next run")
+    return 0
 
 
 def parse_schedule(entries) -> List[Tuple[time, float]]:
@@ -1161,7 +1232,7 @@ def set_home(value: str, tz: ZoneInfo, now: Optional[datetime] = None) -> int:
     return 0
 
 
-CONTROLS = ("away", "holiday", "pause", "nudge", "normal", "maintenance")  # NAME -> the NAME_FILE constant, looked up when used
+CONTROLS = ("away", "holiday", "pause", "nudge", "normal", "maintenance", "base")  # NAME -> the NAME_FILE constant, looked up when used
 
 
 @dataclass(frozen=True)
@@ -1313,6 +1384,8 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
         return set_nudge(value, tz, cfg)
     if name == "maintenance":
         return set_maintenance(value)
+    if name == "base":
+        return set_base_temp(value, cfg)
     if name == "normal":
         if value == "off":
             NORMAL_FILE.unlink(missing_ok=True)
@@ -3292,6 +3365,8 @@ def savings_report(app_dir: Path, cfg: dict, month: str = "") -> str:
 
 async def run(args) -> int:
     cfg = load_config(Path(args.config), Path(args.config).with_name(LOCAL_CONFIG))
+    if not args.control:   # --control base works on the configured schedule
+        cfg = with_base_temp(cfg)
     tz = ZoneInfo(cfg["timezone"])
     if args.list:
         await list_units()
@@ -3547,7 +3622,7 @@ def main(argv=None) -> int:
                          "'off' removes it")
     ap.add_argument("--control", nargs=2, metavar=("NAME", "VALUE"),
                     help="write or remove a control file and exit: away|holiday on|off|ISO, "
-                         "pause on|hold|off, nudge warmer|cooler|longer|reset, maintenance on|off "
+                         "pause on|hold|off, nudge warmer|cooler|longer|reset, maintenance on|off, base <C>|default "
                          "(see also --home, --season)")
     ap.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
                     help="when another run is in progress, wait this long for it instead of "

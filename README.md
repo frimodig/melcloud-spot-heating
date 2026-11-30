@@ -87,7 +87,8 @@ temperatures. Check the same for the wall remote's own timer settings.
 
 - [How it works](docs/how-it-works.md): every rule, with its defaults.
 - [Configuration](docs/configuration.md): your settings, units, price sources, location, language.
-- [Using it](docs/using-it.md): the phone page, away, home, holiday, season, too cold, pause, maintenance.
+- [Using it](docs/using-it.md): the phone page, away, home, holiday, season, too cold, base temperature,
+  pause, maintenance.
 - [Hosting](docs/hosting.md): a free always-on VM, the page over Tailscale, alerting.
 - [Running it](docs/operations.md): updating, the logs and data, failures and alerts, the savings report, tests.
 

@@ -14,6 +14,7 @@ line and a hand-written file all do the same thing.
 | Normal heat right now | Normal heat now | `--control normal on\|off` | `NORMAL` |
 | Leave the units alone | Control | `--control pause on\|hold\|off` | `PAUSE` |
 | Every unit off (maintenance) | Settings (the cog), Maintenance mode | `--control maintenance on\|off` | `MAINTENANCE` |
+| A warmer or cooler house for good | Settings (the cog), Base temperature | `--control base <C>\|default` | `BASE_TEMP` |
 
 Commands run as `./run.sh <command>` in the app directory, so they also work over SSH from a phone.
 Times are local and written like `2026-11-14T18:00`. A file holding anything the controller can't
@@ -153,6 +154,27 @@ plan and auto fans.
 
 While paused nothing is written, a person's change on a unit stays, and the heartbeat still pings. To
 remove the controller entirely, delete its cron line.
+
+## Base temperature
+
+The schedule's warmest setting, 22 C in a schedule that peaks at 22 C. Changing it moves the whole
+schedule by the same amount: at 21 C a schedule of 19 / 22 / 21 C becomes 18 / 21 / 20 C, and the
+price rules shift around that as before.
+
+![The settings, with the base temperature a degree below the default](phone-settings.png)
+
+*`.venv/bin/python scripts/phone-screenshot.py --settings` redraws it.*
+
+- **On the page:** the cog, then − and + in steps of `[limits] step` (0.5 C) and Save; "Back to
+  default" returns to the configured schedule. The choice stays until changed, for everyone.
+- **On the command line:** `--control base 21`, or `--control base default`.
+- **Bounds:** `[limits] min_temp` to `max_temp` (16-22 C by default). Every target is held to those
+  limits anyway, so to allow a warmer base, raise `max_temp` in `config.local.toml` first.
+- **What stays:** the floors and fixed temperatures (`[limits]`, the nobody-home and Away floors,
+  the sleeping cap, "Normal heat now", the off switch's temperature) and the `--report` baseline.
+
+The file holds the temperature, e.g. `21.0`. A number outside the limits, off the step, or
+unreadable is ignored and logged, and the schedule runs as configured.
 
 ## Maintenance mode
 

@@ -3,10 +3,12 @@ is made up, and none of this install's own data is read (control files, history,
 the test house (tests/house.toml), two days of prices from sample_prices.json, an invented November
 forecast, history and room readings for the day so far in which the units followed the plan, a
 "Too cold" press 35 minutes ago, and the price of heat ([cop]) on, so the page shows its box.
-With --maintenance the same page is under the maintenance mode veil.
+With --maintenance the same page is under the maintenance mode veil; with --settings the settings
+(the cog) are open.
 
     .venv/bin/python scripts/phone-screenshot.py [docs/phone-page.png]
     .venv/bin/python scripts/phone-screenshot.py --maintenance [docs/phone-maintenance.png]
+    .venv/bin/python scripts/phone-screenshot.py --settings [docs/phone-settings.png]
 
 Set FIREFOX to the browser binary if it is not on PATH or in /Applications."""
 import asyncio
@@ -30,6 +32,7 @@ import ilp_optimizer as o  # noqa: E402
 import web  # noqa: E402
 
 PHONE_WIDTH = 390   # CSS pixels, a common phone; Firefox captures the whole page height
+PHONE_HEIGHT = 844  # the settings view is one screen: an open dialog covers only the screen
 # The state frame is fixed to the window: pinned to the page instead, it frames the whole capture.
 WHOLE_PAGE = "<style>html { scrollbar-width: none; } body { position: relative; } body::before { position: absolute; }</style>\n"
 # The maintenance veil likewise covers the whole page, its box near the top where a phone shows it.
@@ -100,24 +103,27 @@ def morning(cfg: dict, app_dir: Path, rows: list, now_index: int) -> None:
                 rooms[name] += (target - rooms[name]) / 3
 
 
-def mock_page(tmp: Path, maintenance: bool = False) -> str:
+def mock_page(tmp: Path, view: str = "page") -> str:
     """The page with its status built in, so it renders from a file with no server."""
     app_dir = tmp / "app"
     app_dir.mkdir()
-    for name in ("PAUSE", "MAINTENANCE", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
+    for name in ("PAUSE", "MAINTENANCE", "BASE_TEMP", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
         setattr(o, f"{name}_FILE", app_dir / name)   # never the real control files of this checkout
-    if maintenance:
+    if view == "maintenance":
         o.MAINTENANCE_FILE.write_text("off\n", encoding="utf-8")
     web.datetime = FrozenTime
     cfg = house(tmp)
+    if view == "settings":
+        o.set_base_temp("21", cfg)   # a degree below the test house's 22, so the default is a choice
     prices = o.parse_prices(json.loads((ROOT / "sample_prices.json").read_text(encoding="utf-8")))
     outdoor = forecast()
     prices = o.heat_prices(prices, outdoor, cfg)
     o.set_nudge("warmer", TZ, cfg, PRESSED)
-    today = plan(cfg, NOW, prices, outdoor)
+    cfg_now = o.with_base_temp(cfg)   # the plans as a run draws them; the page keeps the configured schedule
+    today = plan(cfg_now, NOW, prices, outdoor)
     morning(cfg, app_dir, today["rows"], today["now_index"])
     today["rows"] = web.actual_past(cfg, NOW, app_dir, today["rows"], today["now_index"])
-    tomorrow = plan(cfg, (NOW + timedelta(days=1)).replace(hour=12, minute=0), prices, outdoor)
+    tomorrow = plan(cfg_now, (NOW + timedelta(days=1)).replace(hour=12, minute=0), prices, outdoor)
     plans = {0: web.summarise_plan(today, cfg), 1: web.summarise_plan(tomorrow, cfg)}
 
     async def plan_data(app, day_offset=0):
@@ -139,8 +145,12 @@ def mock_page(tmp: Path, maintenance: bool = False) -> str:
     if dark not in page:
         sys.exit(f"the page has no '{dark}' rule to switch off: update the light-theme pin")
     page = page.replace(dark, "@media not all", 1)   # light, whatever the machine's theme
-    pins = WHOLE_PAGE + (WHOLE_VEIL if maintenance else "")
-    return page.replace("</head>", pins + "</head>", 1).replace("<script>", stub + "<script>", 1)
+    pins = WHOLE_PAGE + (WHOLE_VEIL if view == "maintenance" else "")
+    page = page.replace("</head>", pins + "</head>", 1).replace("<script>", stub + "<script>", 1)
+    if view == "settings":   # one screen, the settings opened as a tap would once the status is in
+        page = page.replace("</head>", f"<style>html, body {{ height: {PHONE_HEIGHT}px; overflow: hidden; }}</style>\n</head>", 1)
+        page = page.replace("</body>", "<script>load().then(() => $(\"settings\").click());</script>\n</body>", 1)
+    return page
 
 
 def firefox() -> str:
@@ -153,17 +163,18 @@ def firefox() -> str:
 
 def main() -> int:
     argv = sys.argv[1:]
-    maintenance = "--maintenance" in argv
-    argv = [a for a in argv if a != "--maintenance"]
-    default = "phone-maintenance.png" if maintenance else "phone-page.png"
-    out = Path(argv[0] if argv else ROOT / "docs" / default).resolve()
+    views = [a[2:] for a in argv if a in ("--maintenance", "--settings")]
+    view = views[0] if views else "page"
+    argv = [a for a in argv if not a.startswith("--")]
+    out = Path(argv[0] if argv else ROOT / "docs" / f"phone-{view}.png").resolve()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "profile").mkdir()
         html = tmp / "phone-page.html"
-        html.write_text(mock_page(tmp, maintenance), encoding="utf-8")
+        html.write_text(mock_page(tmp, view), encoding="utf-8")
         subprocess.run([firefox(), "--headless", "--no-remote", "--profile", str(tmp / "profile"),
-                        "--screenshot", str(out), f"--window-size={PHONE_WIDTH}", html.as_uri()],
+                        "--screenshot", str(out), "--window-size=" + (f"{PHONE_WIDTH},{PHONE_HEIGHT}" if view == "settings" else f"{PHONE_WIDTH}"),
+                        html.as_uri()],
                        check=True, timeout=120, env={**os.environ, "TZ": str(TZ)})   # the page shows local times
     print(out)
     return 0

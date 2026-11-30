@@ -143,6 +143,11 @@ EN = {
     "maintenance_needs_confirm": "Maintenance mode needs confirmation.",
     "maintenance_set_on": "Maintenance mode: switching all units off.",
     "maintenance_set_off": "Resuming normal operation: switching the units back on.",
+    "base_temp": "Base temperature",
+    "base_text": "The schedule's warmest setting. The rest of the schedule moves with it, and the price rules work around it.",
+    "base_default": "Back to default ({temp} °C)", "base_save": "Save", "base_down": "Lower", "base_up": "Raise",
+    "base_set": "Base temperature {temp} °C.", "base_reset": "Base temperature back to the default {temp} °C.",
+    "base_invalid": "The base temperature must be {min}–{max} °C in steps of {step} °C.",
 }
 
 FI = {
@@ -271,6 +276,11 @@ FI = {
     "maintenance_needs_confirm": "Huoltotila vaatii vahvistuksen.",
     "maintenance_set_on": "Huoltotila: kaikki laitteet sammutetaan.",
     "maintenance_set_off": "Palataan normaaliin käyttöön: laitteet kytketään takaisin päälle.",
+    "base_temp": "Peruslämpötila",
+    "base_text": "Aikataulun lämpimin asetus. Muu aikataulu siirtyy sen mukana, ja hintasäännöt toimivat sen ympärillä.",
+    "base_default": "Palauta oletus ({temp} °C)", "base_save": "Tallenna", "base_down": "Laske", "base_up": "Nosta",
+    "base_set": "Peruslämpötila {temp} °C.", "base_reset": "Peruslämpötila palautettu oletukseen {temp} °C.",
+    "base_invalid": "Peruslämpötilan on oltava {min}–{max} °C, {step} °C:n välein.",
 }
 
 TEXT: Dict[str, Dict[str, str]] = {"en": EN, "fi": FI}

@@ -65,6 +65,11 @@
   .maint-box button { font: inherit; font-weight: 650; width: 100%; min-height: 54px; border-radius: 16px; border: 0; background: var(--ink); color: var(--surface); cursor: pointer; padding: 8px 12px; }
   dialog .setting { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
   dialog .setting small { color: var(--muted); font-size: .85rem; }
+  dialog .setting h3 { margin: 0; font-size: 1rem; }
+  .stepper { display: grid; grid-template-columns: 60px minmax(0, 1fr) 60px; align-items: center; gap: 10px; }
+  .stepper output { text-align: center; font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .stepper button { font-size: 1.6rem; line-height: 1; }
+  dialog button:disabled { opacity: .4; cursor: default; }
 
   .card { background: var(--surface); border-radius: 24px; padding: 18px; box-shadow: var(--shadow); }
   .label { color: var(--muted); font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
@@ -285,6 +290,17 @@
 <dialog id="dSettings"><h2>{{settings}}</h2>
   <div class="stack">
     <div class="setting">
+      <h3 id="baseLabel">{{base_temp}}</h3>
+      <small>{{base_text}}</small>
+      <div class="stepper" role="group" aria-labelledby="baseLabel">
+        <button class="tonal" id="baseDown" aria-label="{{base_down}}">−</button>
+        <output id="baseVal" aria-live="polite"></output>
+        <button class="tonal" id="baseUp" aria-label="{{base_up}}">+</button>
+      </div>
+      <button class="tonal" id="baseDefault"></button>
+      <button id="baseSave">{{base_save}}</button>
+    </div>
+    <div class="setting">
       <button class="danger" id="maintOn">{{maintenance}}</button>
       <small>{{maintenance_sub}}</small>
     </div>
@@ -337,7 +353,7 @@ const MODE = {heat: T.heating, cool: T.cooling, paused: T.mode_paused, maintenan
 const fmt = (v) => (v === "" || v == null) ? "–" : String(v).replace(".", T.decimal_mark);
 const when = (iso) => { if (!iso) return ""; const d = new Date(iso);
   return d.toLocaleString(T.locale, {weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"}); };
-let state = null, pending = null, day = "today", actionMsg = "", poll = null;
+let state = null, pending = null, day = "today", actionMsg = "", poll = null, baseDraft = null;
 const clock = (iso) => new Date(iso).toLocaleTimeString(T.locale, {hour: "2-digit", minute: "2-digit"});
 function left(iso) {                                       // time left, e.g. "2 h 13 min"
   const m = Math.max(0, Math.round((new Date(iso) - new Date()) / 60000)), h = Math.floor(m / 60);
@@ -647,7 +663,26 @@ $("normal").onclick = () => state && state.normal.on
       () => send("normal", "on", true));
 $("home").onclick = () => $("dHome").showModal();
 $("season").onclick = () => $("dSeason").showModal();
-$("settings").onclick = () => $("dSettings").showModal();
+function renderBase() {                                   // the settings' stepper, from the draft
+  const b = state.base, step = b.step;
+  $("baseVal").textContent = fmt(baseDraft.toFixed(1)) + " °C";
+  $("baseDown").disabled = baseDraft - step < b.min - 1e-9;
+  $("baseUp").disabled = baseDraft + step > b.max + 1e-9;
+  $("baseDefault").textContent = fill(T.base_default, {temp: fmt(b.default)});
+  $("baseDefault").disabled = baseDraft === b.default;
+  $("baseSave").disabled = baseDraft === b.temp;
+}
+$("settings").onclick = () => {
+  if (state && state.base) { baseDraft = state.base.temp; renderBase(); }
+  $("dSettings").showModal();
+};
+const nudgeBase = (k) => { if (!state) return;
+  baseDraft = Math.round((baseDraft + k * state.base.step) * 10) / 10; renderBase(); };
+$("baseDown").onclick = () => nudgeBase(-1);
+$("baseUp").onclick = () => nudgeBase(1);
+$("baseDefault").onclick = () => { if (state) { baseDraft = state.base.default; renderBase(); } };
+$("baseSave").onclick = () => state &&
+  send("base", baseDraft === state.base.default ? "default" : baseDraft.toFixed(1));
 $("maintOn").onclick = () => { $("dSettings").close();
   confirmThen(T.confirm_maintenance_title, T.confirm_maintenance_text, () => send("maintenance", "on", true)); };
 $("maintOff").onclick = () => send("maintenance", "off");

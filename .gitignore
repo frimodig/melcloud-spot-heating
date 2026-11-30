@@ -22,6 +22,7 @@ web.env
 web.log*
 NORMAL
 MAINTENANCE
+BASE_TEMP
 config.local.toml
 web_prefs.json
 web_prefs.json.tmp

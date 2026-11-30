@@ -15,7 +15,8 @@ you change in `config.local.toml` next to it, and updates will merge cleanly. Yo
 what it names: a table merges key by key, and a value or a list replaces the default whole. A
 misspelt setting is logged at every run, and so is a unit name MELCloud doesn't have.
 
-The defaults run on very little: a flat 21 C that the price rules shift around, weather and sun off
+The defaults run on very little: a flat 21 C that the price rules shift around (the page's
+[base temperature](using-it.md#base-temperature) moves the whole schedule without an edit here), weather and sun off
 until the location is set, and the rules that depend on a household's routine off (the night shift,
 the nobody-home window, keep windows). Two starting points:
 - [config.local.minimal.toml](../config.local.minimal.toml) switches every optional rule off,

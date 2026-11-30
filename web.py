@@ -184,6 +184,15 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
         quiet(o.set_control, "normal", value, tz, cfg)
         temp = cfg["normal"]["temp"]
         return t["normal_set"].format(temp=f"{temp:g}") if value == "on" else t["normal_cancelled"]
+    if action == "base":
+        if value != "default" and (not re.fullmatch(r"\d{1,2}(\.\d)?", value)
+                                   or not o.base_temp_allowed(float(value), cfg)):
+            lim = cfg["limits"]
+            raise Refused(t["base_invalid"].format(min=shown(lim["min_temp"], t), max=shown(lim["max_temp"], t),
+                                                   step=shown(lim["step"], t)))
+        quiet(o.set_base_temp, value, cfg)
+        temp = o.schedule_top(cfg) if value == "default" else float(value)
+        return t["base_reset" if value == "default" else "base_set"].format(temp=shown(temp, t))
     if action == "maintenance":
         if value not in ("on", "off"):
             raise Refused(t["bad_request"])
@@ -199,6 +208,11 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
         quiet(o.set_control, "pause", value, tz, cfg)
         return t["pause_set_on"] if value == "on" else t["pause_set_off"]
     raise Refused(t["unknown_action"])
+
+
+def shown(value: float, t: dict) -> str:
+    """A temperature as the page's language writes it: 21,5 in Finnish."""
+    return f"{value:g}".replace(".", t.get("decimal_mark", "."))
 
 
 async def trigger_run(app_dir: Path) -> Optional[int]:
@@ -289,6 +303,14 @@ def nudge_status(n: "o.Nudge", tz) -> dict:
     return {"on": bool(n), "floor": n.floor, "shift": n.shift, "until": until_text(n.until, tz) if n else None}
 
 
+def base_status(cfg: dict) -> dict:
+    """The base temperature now, the config's own, and what the page's buttons may choose."""
+    lim, default = cfg["limits"], o.schedule_top(cfg)   # the page's cfg is the configured schedule
+    chosen = o.read_base_temp(o.BASE_TEMP_FILE, cfg)
+    return {"temp": default if chosen is None else chosen, "default": default,
+            "min": lim["min_temp"], "max": lim["max_temp"], "step": lim["step"]}
+
+
 def build_status(cfg: dict, now: datetime, app_dir: Path) -> dict:
     tz = o.ZoneInfo(cfg["timezone"])
     away_present, away_until = o.read_until_file(o.AWAY_FILE, "AWAY", tz)
@@ -319,7 +341,8 @@ def build_status(cfg: dict, now: datetime, app_dir: Path) -> dict:
     maintenance = o.read_maintenance(o.MAINTENANCE_FILE)
     in_maintenance = maintenance in ("switch-off", "off")   # "resume": over for the page, the run is switching back on
     return {"mode": "maintenance" if in_maintenance else "paused" if pause else mode,
-            "maintenance": {"on": in_maintenance, "switching": maintenance == "switch-off"}, "season": season, "season_set": o.SEASON_FILE.exists(), "pause": pause,
+            "maintenance": {"on": in_maintenance, "switching": maintenance == "switch-off"},
+            "base": base_status(cfg), "season": season, "season_set": o.SEASON_FILE.exists(), "pause": pause,
             "away": {"on": away_present, "until": until_text(away_until, tz), "temp": cfg["nobody_home"]["temp"], "dear_temp": cfg["nobody_home"]["dear_temp"],
                      "dear_price": cfg["nobody_home"]["dear_price"],
                      "preheat_hours": cfg["away"]["preheat_hours"]},
@@ -658,7 +681,7 @@ async def compute_plan(app: web.Application, day_offset: int) -> Optional[dict]:
     return data
 
 
-PLAN_INPUT_FILES = ("AWAY", "HOME", "HOLIDAY", "NUDGE", "NORMAL", "SEASON", "PAUSE")
+PLAN_INPUT_FILES = ("AWAY", "HOME", "HOLIDAY", "NUDGE", "NORMAL", "SEASON", "PAUSE", "BASE_TEMP")
 
 
 def plan_facts(app: web.Application, day_offset: int) -> tuple:
