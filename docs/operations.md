@@ -51,7 +51,7 @@ to reset it. Settings: `[resilience]`.
 **The heartbeat.** With `HEARTBEAT_URL` in `.env`, each healthy run pings that URL, and the service
 behind it (such as Healthchecks.io) emails you when the pings stop. That catches a dead cron, a
 stopped or lost machine, and a controller that fails every run: a run with failures, a failed login
-or an open breaker does not ping, while a paused one still does. A failed ping is logged without the
+or an open breaker does not ping, while a paused one, or one in maintenance mode, still does. A failed ping is logged without the
 URL. Setting up the check: [hosting](hosting.md), section 4.
 
 ## The savings estimate

@@ -13,10 +13,10 @@ def no_backoff_sleep(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolated_control_files(monkeypatch, tmp_path_factory):
-    """Tests must never read or write the real AWAY, SEASON, HOLIDAY or PAUSE files."""
+    """Tests must never read or write the real control files (AWAY, SEASON, PAUSE, MAINTENANCE and the rest)."""
     d = tmp_path_factory.mktemp("app")
     monkeypatch.setattr(o, "APP_DIR", d)
-    for name in ("PAUSE", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
+    for name in ("PAUSE", "MAINTENANCE", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
         monkeypatch.setattr(o, f"{name}_FILE", d / name)
 
 

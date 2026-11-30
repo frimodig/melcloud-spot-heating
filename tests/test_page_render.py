@@ -57,7 +57,21 @@ def test_the_page_renders_with_its_chart(tmp_path, language):
     (tmp_path / "status.json").write_text(status)
     out = subprocess.run(["node", str(ROOT / "tests" / "page_render.js"), str(tmp_path / "page.html"),
                           str(tmp_path / "status.json")], capture_output=True, text=True, timeout=60).stdout
-    assert out.strip() == "render OK, tomorrow OK", out
+    assert out.strip() == "render OK, tomorrow OK, maintenance hidden", out
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("language", ["en", "fi"])
+def test_maintenance_covers_the_page(tmp_path, language):
+    cfg = {**CFG, "web": {**CFG["web"], "language": language}}
+    o.MAINTENANCE_FILE.write_text("off\n")
+    page, status = page_and_status(cfg, tmp_path)
+    assert json.loads(status)["maintenance"]["on"]
+    (tmp_path / "page.html").write_text(page)
+    (tmp_path / "status.json").write_text(status)
+    out = subprocess.run(["node", str(ROOT / "tests" / "page_render.js"), str(tmp_path / "page.html"),
+                          str(tmp_path / "status.json")], capture_output=True, text=True, timeout=60).stdout
+    assert out.strip() == "render OK, tomorrow OK, maintenance shown", out
 
 
 def test_the_wide_layout_places_elements_the_page_has():

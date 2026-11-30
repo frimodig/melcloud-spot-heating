@@ -21,6 +21,7 @@ NUDGE
 web.env
 web.log*
 NORMAL
+MAINTENANCE
 config.local.toml
 web_prefs.json
 web_prefs.json.tmp

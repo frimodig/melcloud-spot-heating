@@ -32,6 +32,9 @@ except ModuleNotFoundError:  # Python 3.10
 
 APP_DIR = Path(__file__).resolve().parent
 PAUSE_FILE = APP_DIR / "PAUSE"
+# Maintenance mode: every unit powered off until cancelled. "switch-off" = the next run powers them off,
+# "off" = they are off and the controller leaves them alone, "resume" = the next run powers them on again.
+MAINTENANCE_FILE = APP_DIR / "MAINTENANCE"
 AWAY_FILE = APP_DIR / "AWAY"
 SEASON_FILE = APP_DIR / "SEASON"    # "heat" or "cool"; missing or unreadable = heat (the safe default)
 HOLIDAY_FILE = APP_DIR / "HOLIDAY"  # weekend schedule every day (school holidays)
@@ -39,7 +42,7 @@ NORMAL_FILE = APP_DIR / "NORMAL"    # expiry date-time: "go to normal temperatur
 NUDGE_FILE = APP_DIR / "NUDGE"      # "+1.0 <until>": a temporary too-cold / too-hot correction
 LOCK_FILE = APP_DIR / "run.lock"    # held for the length of a live run
 RUN_SKIPPED = 75   # exit code of a run that waited (--lock-wait, the page's) but wrote nothing: the lock
-                   # stayed taken, PAUSE, or the circuit breaker; cron (no wait) still exits 0
+                   # stayed taken, PAUSE, maintenance or the circuit breaker; cron (no wait) still exits 0
 HOME_FILE = APP_DIR / "HOME"        # someone is home: weekend schedule and gentler price cuts
 log = logging.getLogger("ilp_optimizer")
 SLEEP = asyncio.sleep  # replaced in tests so backoff does not slow them down
@@ -1158,7 +1161,7 @@ def set_home(value: str, tz: ZoneInfo, now: Optional[datetime] = None) -> int:
     return 0
 
 
-CONTROLS = ("away", "holiday", "pause", "nudge", "normal")  # NAME -> the NAME_FILE constant, looked up when used
+CONTROLS = ("away", "holiday", "pause", "nudge", "normal", "maintenance")  # NAME -> the NAME_FILE constant, looked up when used
 
 
 @dataclass(frozen=True)
@@ -1308,6 +1311,8 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
     """
     if name == "nudge":
         return set_nudge(value, tz, cfg)
+    if name == "maintenance":
+        return set_maintenance(value)
     if name == "normal":
         if value == "off":
             NORMAL_FILE.unlink(missing_ok=True)
@@ -1359,6 +1364,42 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
     what = "on, hold, off" if name == "pause" else "on, off or an ISO date-time"
     print(f"--control {name} takes {what}, not {value!r}")
     return 2
+
+
+def set_maintenance(value: str) -> int:
+    """--control maintenance on|off. On replaces the off switch (PAUSE) and "normal now": after
+    maintenance the controller is back in charge."""
+    if value == "on":
+        MAINTENANCE_FILE.write_text("switch-off\n", encoding="utf-8")
+        PAUSE_FILE.unlink(missing_ok=True)
+        NORMAL_FILE.unlink(missing_ok=True)
+        print("MAINTENANCE on: the next run switches every unit off, then the controller leaves them alone")
+        return 0
+    if value == "off":
+        if read_maintenance(MAINTENANCE_FILE) is None:
+            print("MAINTENANCE is not on")
+            return 0
+        MAINTENANCE_FILE.write_text("resume\n", encoding="utf-8")
+        print("MAINTENANCE ending: the next run switches every unit back on")
+        return 0
+    print(f"--control maintenance takes on or off, not {value!r}")
+    return 2
+
+
+def read_maintenance(path: Path) -> Optional[str]:
+    """None (no maintenance), "switch-off", "off" or "resume". Unreadable content counts as "off": the
+    units stay as they are rather than being switched back on by a typo."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        log.error("MAINTENANCE file is unreadable, leaving the units alone")
+        return "off"
+    if text not in ("switch-off", "off", "resume"):
+        log.error("MAINTENANCE file says %r, not switch-off, off or resume: leaving the units alone", text[:40])
+        return "off"
+    return text
 
 
 def acquire_run_lock(path: Path, wait_seconds: float = 0.0):
@@ -2206,13 +2247,15 @@ async def apply_to_units(
     telemetry: Optional[Path] = None,
     nudge: "Nudge | float" = 0.0,
     normal: Optional[dict] = None,
+    power_on: bool = False,
 ) -> int:
     """Set the desired target on each unit that needs it. Returns failure count.
 
     One unit failing never stops the others. With `history`, every unit that
     could be read gets a row each run: action set, keep, skip, hold, dry-run or
     set-failed, mode-switch or mode-mismatch. With `season` ("heat" or "cool") the
-    running units are put in that mode together. With `unit_state`, a target changed by someone else (wall remote,
+    running units are put in that mode together; `power_on` (the end of maintenance) also switches on
+    every unit that is off, whatever [control] season_enforce says. With `unit_state`, a target changed by someone else (wall remote,
     MELCloud app) holds that unit for `manual_hold_minutes`.
     """
     names = cfg["units"]["names"]
@@ -2376,7 +2419,8 @@ async def apply_to_units(
     #                be read, or that away had switched off, gets its turn later; between changes the
     #                units are left as people put them. A unit's first run only records the season.
     # Two exceptions, both for away while cooling: a unit the controller itself switched off is left
-    # to the away logic, and nothing is switched on while that away is active.
+    # to the away logic, and nothing is switched on while that away is active. The end of maintenance
+    # (`power_on`) switches on every unit that is off, except while that away is active.
     switched = set()
     away_cooling = bool(away and away.active_at(now, cfg, cooling=True) and season == "cool")
     enforce = cfg["control"].get("season_enforce", "always")
@@ -2401,6 +2445,8 @@ async def apply_to_units(
     def needs_season(d) -> bool:
         if not season or d.name in handled or (names and d.name not in names):
             return False
+        if power_on and not d.power:
+            return not away_cooling
         if enforce == "on_change" and season_given(d) == season:
             return False
         if not d.power:
@@ -3332,8 +3378,76 @@ async def settle_for_pause(args, cfg: dict, tz: ZoneInfo) -> int:
     return 0
 
 
+async def switch_off_for_maintenance(args, cfg: dict, tz: ZoneInfo) -> int:
+    """MAINTENANCE says `switch-off`: power off every unit that is on, then the file says `off` and the
+    controller leaves the units alone. A failed switch-off keeps `switch-off`, so the next run retries
+    (it then switches off only the units still on)."""
+    now = parse_now(args.now, tz)
+    names = cfg["units"]["names"]
+    history = monthly_path(APP_DIR / cfg["history_file"], now, tz)
+    state = UnitState(APP_DIR / cfg["unit_state_file"])
+    import aiohttp
+
+    failures = 0
+    try:
+        async with aiohttp.ClientSession() as session:
+            devices = await with_retry(lambda: melcloud_devices(session), "MELCloud login", cfg)
+            for d in devices:
+                if names and d.name not in names:
+                    continue
+                try:
+                    await with_retry(d.update, f"{d.name} update", cfg)
+                    if not d.power:
+                        log.info("%s: already off for maintenance", d.name)
+                        continue
+                    if args.dry_run:
+                        log.info("%s: DRY-RUN would switch off for maintenance", d.name)
+                        continue
+                    await with_retry(lambda: d.set({"power": False}), f"{d.name} switch off", cfg)
+                except Exception:
+                    failures += 1
+                    log.exception("%s: could not switch off for maintenance", d.name)
+                    action = "maintenance-off-failed"
+                else:
+                    log.info("%s: switched off for maintenance", d.name)
+                    action = "maintenance-off"
+                    # the switch-on after maintenance is the controller's write, not a person's change
+                    state.unit(d.name).pop("last_target", None)
+                if not args.dry_run:
+                    try:   # a history problem must never stop the switch-off
+                        record_history(history, now, cfg, {"unit": d.name, "action": action,
+                                                           "room_temp": d.room_temperature,
+                                                           "old_target": d.target_temperature,
+                                                           "reason": "maintenance"})
+                    except Exception:
+                        log.exception("%s: could not write history", d.name)
+    except Exception:
+        log.exception("could not switch the units off for maintenance")
+        return 1
+    if args.dry_run:
+        return 0
+    # "normal now" ended with maintenance: a session left behind would write to the units at the resume
+    state.data.pop("normal", None)
+    state.save()
+    if failures:
+        return 1
+    # only if nobody pressed Resume during the run (the page writes the file while a run goes on)
+    if read_maintenance(MAINTENANCE_FILE) == "switch-off":
+        MAINTENANCE_FILE.write_text("off\n", encoding="utf-8")
+        log.info("MAINTENANCE: every unit off, hands off until it is cancelled")
+    await send_heartbeat(cfg)
+    return 0
+
+
 async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
     """One live run: read the control files and prices, then steer the units."""
+    maintenance = read_maintenance(MAINTENANCE_FILE)
+    if maintenance == "switch-off":
+        return await switch_off_for_maintenance(args, cfg, tz)
+    if maintenance == "off":
+        log.info("MAINTENANCE: units off, doing nothing")
+        await send_heartbeat(cfg)  # off on purpose, not dead
+        return RUN_SKIPPED if args.lock_wait else 0
     if PAUSE_FILE.exists():
         if PAUSE_FILE.read_text(encoding="utf-8").strip() == "settle":
             return await settle_for_pause(args, cfg, tz)
@@ -3387,7 +3501,7 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
                 monthly_path(APP_DIR / cfg["history_file"], now, tz), away,
                 state, season, holiday, sun, home,
                 telemetry=monthly_path(APP_DIR / cfg["telemetry_file"], now, tz),
-                nudge=nudge, normal=normal)
+                nudge=nudge, normal=normal, power_on=maintenance == "resume")
             if state.data.pop("normal_end", None) or (normal is None and "normal" not in state.data):
                 NORMAL_FILE.unlink(missing_ok=True)  # the override is over: remove its file
                 if not args.dry_run:   # a dry run changes nothing it remembers
@@ -3399,6 +3513,11 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
         return 1
     # Per-unit failures do not trip the breaker: it guards login and connectivity.
     breaker.record_success()
+    # every unit is back on: maintenance is over, unless someone switched it on again during the run
+    if maintenance == "resume" and not failures and not args.dry_run \
+            and read_maintenance(MAINTENANCE_FILE) == "resume":
+        MAINTENANCE_FILE.unlink(missing_ok=True)
+        log.info("MAINTENANCE over: every unit back on")
     if not failures:
         await send_heartbeat(cfg)
     return 1 if failures else 0
@@ -3428,7 +3547,8 @@ def main(argv=None) -> int:
                          "'off' removes it")
     ap.add_argument("--control", nargs=2, metavar=("NAME", "VALUE"),
                     help="write or remove a control file and exit: away|holiday on|off|ISO, "
-                         "pause on|hold|off, nudge warmer|cooler|longer|reset (see also --home, --season)")
+                         "pause on|hold|off, nudge warmer|cooler|longer|reset, maintenance on|off "
+                         "(see also --home, --season)")
     ap.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
                     help="when another run is in progress, wait this long for it instead of "
                          "skipping this run (cron skips; a person or a page waits)")

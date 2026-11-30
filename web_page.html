@@ -29,6 +29,7 @@
   }
   body[data-mode="cool"]   { --frame: var(--cool); }
   body[data-mode="paused"] { --frame: var(--off); }
+  body[data-mode="maintenance"] { --frame: var(--warn); }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; min-width: 0; }
   html { overflow-x: hidden; }
@@ -50,6 +51,20 @@
   .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--frame); transition: background .5s; box-shadow: 0 0 0 4px color-mix(in srgb, var(--frame) 22%, transparent); }
   .greet { color: var(--muted); font-size: .95rem; display: flex; align-items: center; gap: 10px; }
   .langbtn { font: inherit; font-size: .8rem; color: var(--muted); background: none; border: 1px solid currentColor; border-radius: 999px; padding: 2px 10px; cursor: pointer; opacity: .8; }
+  .iconbtn { display: inline-grid; place-items: center; width: 36px; height: 36px; margin: -6px -6px -6px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+  .iconbtn:hover, .iconbtn:focus-visible { background: var(--tonal); color: var(--ink); }
+  .iconbtn svg { width: 22px; height: 22px; }
+
+  /* maintenance mode: the page stays visible under a veil, with one way out */
+  .maint { position: fixed; inset: 0; z-index: 15; display: grid; place-items: center; padding: 26px;
+    background: color-mix(in srgb, var(--bg) 60%, transparent); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
+  .maint-box { width: min(100%, 400px); padding: 26px 22px 22px; border-radius: 28px; text-align: center; background: var(--surface); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+  .maint-box svg { width: 76px; height: 76px; margin: 0 auto 6px; color: var(--warn); }
+  .maint-box h2 { margin: 0 0 6px; font-size: 1.35rem; letter-spacing: -.01em; }
+  .maint-box p { margin: 0 0 18px; color: var(--muted); }
+  .maint-box button { font: inherit; font-weight: 650; width: 100%; min-height: 54px; border-radius: 16px; border: 0; background: var(--ink); color: var(--surface); cursor: pointer; padding: 8px 12px; }
+  dialog .setting { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
+  dialog .setting small { color: var(--muted); font-size: .85rem; }
 
   .card { background: var(--surface); border-radius: 24px; padding: 18px; box-shadow: var(--shadow); }
   .label { color: var(--muted); font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
@@ -176,11 +191,15 @@
 </style>
 </head>
 <body data-mode="heat">
-<main>
+<main id="app">
   <header>
     <div class="mode"><span class="dot"></span><span id="title">{{app_name}}</span></div>
     <div class="greet"><span id="sub"></span>
-      <button class="langbtn" id="lang" data-lang="{{other_lang}}" lang="{{other_lang}}" aria-label="{{language_label}}">{{other_language}}</button></div>
+      <button class="langbtn" id="lang" data-lang="{{other_lang}}" lang="{{other_lang}}" aria-label="{{language_label}}">{{other_language}}</button>
+      <button class="iconbtn" id="settings" aria-label="{{settings}}" title="{{settings}}">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor">
+          <circle cx="12" cy="12" r="9.5" stroke-width="3" stroke-dasharray="3.4 4.06"/>
+          <circle cx="12" cy="12" r="6" stroke-width="4"/></svg></button></div>
   </header>
 
   <section class="card" id="priceCard">
@@ -263,6 +282,28 @@
     <button class="tonal" data-close>{{cancel}}</button>
   </div></dialog>
 
+<dialog id="dSettings"><h2>{{settings}}</h2>
+  <div class="stack">
+    <div class="setting">
+      <button class="danger" id="maintOn">{{maintenance}}</button>
+      <small>{{maintenance_sub}}</small>
+    </div>
+    <button class="tonal" data-close>{{close}}</button>
+  </div></dialog>
+
+<div class="maint" id="maint" role="dialog" aria-modal="true" aria-labelledby="maintTitle" hidden>
+  <div class="maint-box">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <defs><mask id="wrenchJaw"><rect width="64" height="64" fill="#fff"/><rect x="27" y="-2" width="10" height="17" rx="2" fill="#000"/></mask></defs>
+      <g transform="rotate(45 32 32)" fill="currentColor">
+        <circle cx="32" cy="14" r="12.5" mask="url(#wrenchJaw)"/>
+        <rect x="27.5" y="20" width="9" height="42" rx="4.5"/></g></svg>
+    <h2 id="maintTitle">{{maintenance_title}}</h2>
+    <p id="maintText"></p>
+    <button id="maintOff">{{maintenance_resume}}</button>
+  </div>
+</div>
+
 <dialog id="dConfirm"><h2 id="cTitle"></h2><p id="cText"></p>
   <div class="stack">
     <button id="cYes" class="danger">{{confirm}}</button>
@@ -292,7 +333,7 @@ const WX = (code, isDay) => {
   if ([95, 96, 99].includes(code)) return ["⛈️", T.wx_thunder];
   return ["🌡️", T.wx_other];
 };
-const MODE = {heat: T.heating, cool: T.cooling, paused: T.mode_paused};
+const MODE = {heat: T.heating, cool: T.cooling, paused: T.mode_paused, maintenance: T.mode_maintenance};
 const fmt = (v) => (v === "" || v == null) ? "–" : String(v).replace(".", T.decimal_mark);
 const when = (iso) => { if (!iso) return ""; const d = new Date(iso);
   return d.toLocaleString(T.locale, {weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"}); };
@@ -394,8 +435,17 @@ function render(s) {
     : fill(T.normal_state_off, {temp: fmt(s.normal.temp)});
   $("pauseState").textContent = s.pause ? T.pause_state_off : T.pause_state_on;
   renderOverrides(s);
+  renderMaintenance(s.maintenance);
   renderRun(s.run);
   $("theme").content = getComputedStyle(document.body).getPropertyValue("--bg").trim();
+}
+
+function renderMaintenance(m) {                            // the veil over the whole page, with the way back
+  const on = !!(m && m.on);
+  $("maint").hidden = !on; $("app").inert = on;
+  if (!on) return;
+  $("maintText").textContent = m.switching ? T.maintenance_text_switching : T.maintenance_text_off;
+  document.querySelectorAll("dialog[open]").forEach(d => d.close());   // e.g. someone else switched it on
 }
 
 function renderPrice(p) {
@@ -597,6 +647,10 @@ $("normal").onclick = () => state && state.normal.on
       () => send("normal", "on", true));
 $("home").onclick = () => $("dHome").showModal();
 $("season").onclick = () => $("dSeason").showModal();
+$("settings").onclick = () => $("dSettings").showModal();
+$("maintOn").onclick = () => { $("dSettings").close();
+  confirmThen(T.confirm_maintenance_title, T.confirm_maintenance_text, () => send("maintenance", "on", true)); };
+$("maintOff").onclick = () => send("maintenance", "off");
 $("pause").onclick = () => state && state.pause
   ? send("pause", "off")
   : confirmThen(T.confirm_pause_title, T.confirm_pause_text, () => send("pause", "on", true));

@@ -1,5 +1,5 @@
 // Runs the page's script against a saved /api/status with a minimal stand-in for the DOM: render(),
-// then tomorrow's chart. Prints "render OK, tomorrow OK" or the error. Used by test_page_render.py.
+// then tomorrow's chart. Prints "render OK, tomorrow OK, maintenance shown|hidden" or the error. Used by test_page_render.py.
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const status = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -23,5 +23,7 @@ global.matchMedia = () => ({ matches: false, addEventListener() {} });
 try {
   eval(script + "\n;globalThis.__render = render; globalThis.__tomorrow = () => { day = \"tomorrow\"; renderChart(); };");
   __render(status);
-  __tomorrow(); console.log("render OK, tomorrow OK");
+  const veil = byId.maint.hidden === false && byId.app.inert === true && byId.maintText.textContent ? "maintenance shown"
+    : byId.maint.hidden === true && byId.app.inert === false ? "maintenance hidden" : "maintenance half-shown";
+  __tomorrow(); console.log("render OK, tomorrow OK, " + veil);
 } catch (e) { console.log("RENDER ERROR:", e && e.stack ? e.stack.split("\n").slice(0, 4).join("\n") : e); }

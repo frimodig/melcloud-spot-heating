@@ -3,8 +3,10 @@ is made up, and none of this install's own data is read (control files, history,
 the test house (tests/house.toml), two days of prices from sample_prices.json, an invented November
 forecast, history and room readings for the day so far in which the units followed the plan, a
 "Too cold" press 35 minutes ago, and the price of heat ([cop]) on, so the page shows its box.
+With --maintenance the same page is under the maintenance mode veil.
 
     .venv/bin/python scripts/phone-screenshot.py [docs/phone-page.png]
+    .venv/bin/python scripts/phone-screenshot.py --maintenance [docs/phone-maintenance.png]
 
 Set FIREFOX to the browser binary if it is not on PATH or in /Applications."""
 import asyncio
@@ -30,6 +32,9 @@ import web  # noqa: E402
 PHONE_WIDTH = 390   # CSS pixels, a common phone; Firefox captures the whole page height
 # The state frame is fixed to the window: pinned to the page instead, it frames the whole capture.
 WHOLE_PAGE = "<style>html { scrollbar-width: none; } body { position: relative; } body::before { position: absolute; }</style>\n"
+# The maintenance veil likewise covers the whole page, its box near the top where a phone shows it.
+WHOLE_VEIL = ("<style>.maint { position: absolute; align-items: start; padding-top: 150px; }"
+              " body::before { transition: none; }</style>\n")   # the frame in its maintenance colour at once
 UNITS = {"Unit A": "Downstairs", "Unit B": "Upstairs"}   # the test house's units, renamed for the picture
 USER = "Anna"
 TZ = o.ZoneInfo("Europe/Helsinki")
@@ -95,12 +100,14 @@ def morning(cfg: dict, app_dir: Path, rows: list, now_index: int) -> None:
                 rooms[name] += (target - rooms[name]) / 3
 
 
-def mock_page(tmp: Path) -> str:
+def mock_page(tmp: Path, maintenance: bool = False) -> str:
     """The page with its status built in, so it renders from a file with no server."""
     app_dir = tmp / "app"
     app_dir.mkdir()
-    for name in ("PAUSE", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
+    for name in ("PAUSE", "MAINTENANCE", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
         setattr(o, f"{name}_FILE", app_dir / name)   # never the real control files of this checkout
+    if maintenance:
+        o.MAINTENANCE_FILE.write_text("off\n", encoding="utf-8")
     web.datetime = FrozenTime
     cfg = house(tmp)
     prices = o.parse_prices(json.loads((ROOT / "sample_prices.json").read_text(encoding="utf-8")))
@@ -132,7 +139,8 @@ def mock_page(tmp: Path) -> str:
     if dark not in page:
         sys.exit(f"the page has no '{dark}' rule to switch off: update the light-theme pin")
     page = page.replace(dark, "@media not all", 1)   # light, whatever the machine's theme
-    return page.replace("</head>", WHOLE_PAGE + "</head>", 1).replace("<script>", stub + "<script>", 1)
+    pins = WHOLE_PAGE + (WHOLE_VEIL if maintenance else "")
+    return page.replace("</head>", pins + "</head>", 1).replace("<script>", stub + "<script>", 1)
 
 
 def firefox() -> str:
@@ -144,12 +152,16 @@ def firefox() -> str:
 
 
 def main() -> int:
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "docs" / "phone-page.png").resolve()
+    argv = sys.argv[1:]
+    maintenance = "--maintenance" in argv
+    argv = [a for a in argv if a != "--maintenance"]
+    default = "phone-maintenance.png" if maintenance else "phone-page.png"
+    out = Path(argv[0] if argv else ROOT / "docs" / default).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "profile").mkdir()
         html = tmp / "phone-page.html"
-        html.write_text(mock_page(tmp), encoding="utf-8")
+        html.write_text(mock_page(tmp, maintenance), encoding="utf-8")
         subprocess.run([firefox(), "--headless", "--no-remote", "--profile", str(tmp / "profile"),
                         "--screenshot", str(out), f"--window-size={PHONE_WIDTH}", html.as_uri()],
                        check=True, timeout=120, env={**os.environ, "TZ": str(TZ)})   # the page shows local times

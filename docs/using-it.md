@@ -13,6 +13,7 @@ line and a hand-written file all do the same thing.
 | Heating or cooling | Season | `--season heat\|cool` | `SEASON` |
 | Normal heat right now | Normal heat now | `--control normal on\|off` | `NORMAL` |
 | Leave the units alone | Control | `--control pause on\|hold\|off` | `PAUSE` |
+| Every unit off (maintenance) | Settings (the cog), Maintenance mode | `--control maintenance on\|off` | `MAINTENANCE` |
 
 Commands run as `./run.sh <command>` in the app directory, so they also work over SSH from a phone.
 Times are local and written like `2026-11-14T18:00`. A file holding anything the controller can't
@@ -29,8 +30,8 @@ target temperature, the outdoor temperature with a weather symbol, and a chart o
 (grey), the target (a line in the frame's colour) with the pre-heat and saving stretches shaded, the
 measured room temperature so far (dashed), a "now" line, and a strip with the outdoor temperature and the weather. Once tomorrow's prices are out
 a Today/Tomorrow switch appears. A frame around the screen shows the state: red for
-heating, blue for cooling, grey when the controller is switched off. On a tablet or a desktop the
-chart sits beside the controls.
+heating, blue for cooling, grey when the controller is switched off, amber in maintenance mode. On a
+tablet or a desktop the chart sits beside the controls. The cog in the header opens the settings.
 
 - **The chart is the real plan.** A button redraws it at once with the change. Quarters already past
   show what the controller really set (a quarter without a run is a gap), so a change never redraws
@@ -153,6 +154,28 @@ plan and auto fans.
 While paused nothing is written, a person's change on a unit stays, and the heartbeat still pings. To
 remove the controller entirely, delete its cron line.
 
+## Maintenance mode
+
+For servicing the units, cleaning the filters and the like: every unit off until you say so.
+
+![The phone page in maintenance mode, with made-up data](phone-maintenance.png)
+
+*`.venv/bin/python scripts/phone-screenshot.py --maintenance` redraws it.*
+
+- **On:** the cog in the page's header, then Maintenance mode (it asks for a confirmation), or
+  `--control maintenance on`. The next run powers off every unit that is on and from then on leaves
+  them alone; a failed switch-off is retried at the next run. It replaces the off switch (`PAUSE`)
+  and "Normal heat now", so resuming means normal control.
+- **While on:** a veil covers the page, with one button: Resume normal operation. Nothing is written
+  to the units, a unit someone switches on by hand stays on, and the heartbeat still pings.
+- **Resume:** that button, or `--control maintenance off`. The next run switches every unit that is
+  off back on, in the season's mode at the planned target, whatever `[control] season_enforce` says
+  (except while away is cooling, which keeps the units off anyway); then maintenance is over. A
+  failed switch-on is retried at the next run.
+
+The file says where it is: `switch-off`, `off` or `resume`. Anything else counts as `off`, so a typo
+leaves the units as they are.
+
 ## How a change reaches the units
 
 A button writes its file at once and starts a run 5 seconds after the last press (at most 15 seconds
@@ -161,5 +184,5 @@ during a run add one more run after it.
 A command (`--control`) only writes the file, and the next cron run applies it. A run takes an
 exclusive lock, so two runs never write to the units at once: cron skips its run while another is
 going, and a run started from the page waits up to 3 minutes (`--lock-wait 180`). A run that waited but wrote nothing (the lock
-stayed taken, the controller is paused, or the circuit breaker is open after repeated failures) exits with code 75, which is how the
+stayed taken, the controller is paused or in maintenance, or the circuit breaker is open after repeated failures) exits with code 75, which is how the
 page knows the change will apply at the next run.

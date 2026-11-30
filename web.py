@@ -184,6 +184,13 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
         quiet(o.set_control, "normal", value, tz, cfg)
         temp = cfg["normal"]["temp"]
         return t["normal_set"].format(temp=f"{temp:g}") if value == "on" else t["normal_cancelled"]
+    if action == "maintenance":
+        if value not in ("on", "off"):
+            raise Refused(t["bad_request"])
+        if value == "on" and not confirm:
+            raise Refused(t["maintenance_needs_confirm"])
+        quiet(o.set_maintenance, value)
+        return t["maintenance_set_on"] if value == "on" else t["maintenance_set_off"]
     if action == "pause":
         if value not in ("on", "off"):
             raise Refused(t["bad_request"])
@@ -309,7 +316,10 @@ def build_status(cfg: dict, now: datetime, app_dir: Path) -> dict:
                       "mode": t.get("mode"), "power": t.get("power"), "time": t.get("time_local"),
                       "guarded": "comfort guard" in h.get("reason", "")})
     mode = season   # always heat or cool: heat when there is no SEASON file
-    return {"mode": "paused" if pause else mode, "season": season, "season_set": o.SEASON_FILE.exists(), "pause": pause,
+    maintenance = o.read_maintenance(o.MAINTENANCE_FILE)
+    in_maintenance = maintenance in ("switch-off", "off")   # "resume": over for the page, the run is switching back on
+    return {"mode": "maintenance" if in_maintenance else "paused" if pause else mode,
+            "maintenance": {"on": in_maintenance, "switching": maintenance == "switch-off"}, "season": season, "season_set": o.SEASON_FILE.exists(), "pause": pause,
             "away": {"on": away_present, "until": until_text(away_until, tz), "temp": cfg["nobody_home"]["temp"], "dear_temp": cfg["nobody_home"]["dear_temp"],
                      "dear_price": cfg["nobody_home"]["dear_price"],
                      "preheat_hours": cfg["away"]["preheat_hours"]},

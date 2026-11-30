@@ -132,6 +132,17 @@ EN = {
     "normal_cancelled": "Normal heat cancelled.",
     "pause_needs_confirm": "Switching control off needs confirmation.",
     "pause_set_on": "Switching control off.", "pause_set_off": "Control on.",
+    "settings": "Settings", "close": "Close", "mode_maintenance": "Maintenance",
+    "maintenance": "Maintenance mode", "maintenance_sub": "All units off until you resume",
+    "confirm_maintenance_title": "Switch to maintenance mode?",
+    "confirm_maintenance_text": "Every unit is switched off and stays off until you resume normal operation. Meanwhile the heat pumps neither heat nor cool.",
+    "maintenance_title": "Maintenance mode",
+    "maintenance_text_off": "All units are off. The controller leaves them alone until you resume.",
+    "maintenance_text_switching": "Switching all units off…",
+    "maintenance_resume": "Resume normal operation",
+    "maintenance_needs_confirm": "Maintenance mode needs confirmation.",
+    "maintenance_set_on": "Maintenance mode: switching all units off.",
+    "maintenance_set_off": "Resuming normal operation: switching the units back on.",
 }
 
 FI = {
@@ -249,6 +260,17 @@ FI = {
     "normal_cancelled": "Normaali lämpö peruttu.",
     "pause_needs_confirm": "Ohjauksen sammutus vaatii vahvistuksen.",
     "pause_set_on": "Ohjaus kytketään pois.", "pause_set_off": "Ohjaus päällä.",
+    "settings": "Asetukset", "close": "Sulje", "mode_maintenance": "Huolto",
+    "maintenance": "Huoltotila", "maintenance_sub": "Kaikki laitteet pois, kunnes jatkat",
+    "confirm_maintenance_title": "Siirrytäänkö huoltotilaan?",
+    "confirm_maintenance_text": "Kaikki laitteet sammutetaan, ja ne pysyvät pois päältä, kunnes palaat normaaliin käyttöön. Sillä välin lämpöpumput eivät lämmitä eivätkä viilennä.",
+    "maintenance_title": "Huoltotila",
+    "maintenance_text_off": "Kaikki laitteet ovat pois päältä. Ohjaus jättää ne rauhaan, kunnes jatkat.",
+    "maintenance_text_switching": "Laitteita sammutetaan…",
+    "maintenance_resume": "Palaa normaaliin käyttöön",
+    "maintenance_needs_confirm": "Huoltotila vaatii vahvistuksen.",
+    "maintenance_set_on": "Huoltotila: kaikki laitteet sammutetaan.",
+    "maintenance_set_off": "Palataan normaaliin käyttöön: laitteet kytketään takaisin päälle.",
 }
 
 TEXT: Dict[str, Dict[str, str]] = {"en": EN, "fi": FI}
