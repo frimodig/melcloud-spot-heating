@@ -310,3 +310,27 @@ def test_no_cooldown_when_the_schedule_is_already_near_the_night_temperature():
 def test_the_morning_pre_heat_may_go_over_the_sleeping_warmth():
     p = prices({k: 6.0 for k in range(16, 20)}, default=20.0)       # 04-05 cheap, the day dear
     assert sp(at(4, 30), p, unit="Unit A")[2] == 22.0
+
+
+def night_shift(**changes):
+    return {**CFG, "night_shift": {**CFG["night_shift"], **changes}}
+
+
+def test_the_night_shift_off_takes_the_cooldown_and_the_sleeping_warmth_with_it():
+    cfg = night_shift(enabled=False)
+    assert o.desired_setpoint(at(22, 30), prices({}), cfg, unit="Unit A")[2] == 21.0
+    assert o.night_max_temp(at(23, 30), cfg, False, "Unit A") is None
+
+
+def test_cooldown_enabled_keeps_the_cooldown_and_the_sleeping_warmth_without_the_night_shift():
+    cfg = night_shift(enabled=False, cooldown_enabled=True)
+    p = prices({k: -1.0 for k in range(88, 96)}, default=15.0)      # nearly free from 22:00
+    got = [o.desired_setpoint(at(*t), prices({}), cfg, unit="Unit A")[2] for t in [(22, 0), (23, 0), (0, 0)]]
+    assert got == [20.5, 20.0, 19.0]
+    assert o.desired_setpoint(at(22, 30), p, cfg, unit="Unit A")[2] == 20.5      # beats the cheap boost
+    assert o.desired_setpoint(at(22, 30), prices({}), cfg, unit="Unit B")[2] == 21.0   # only the night units
+    assert o.night_max_temp(at(2, 0), cfg, False, "Unit A") == 21.0
+    # the night itself follows the normal rules, not the night shift's price-following
+    night = prices({k: 25.0 for k in range(4, 8)}, default=10.0)    # a dear hour 01-02
+    assert o.reason_kind(o.desired_setpoint(at(1, 30), night, cfg, unit="Unit A")[3]) != "night_shift"
+    assert o.reason_kind(o.desired_setpoint(at(1, 30), night, CFG, unit="Unit A")[3]) == "night_shift"

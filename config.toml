@@ -126,6 +126,9 @@ cooldown_min_gap = 1.5
 # Sleeping warmth: the `units` never run above this from the first cooldown step to the end of the
 # night, however cheap the power. Only the comfort pre-heat before the morning may go over it.
 max_temp = 21.0
+# The cooldown and the sleeping warmth run whenever the night shift is enabled; cooldown_enabled = true
+# keeps them, for the `units`, with the night shift off (no price-following at night).
+cooldown_enabled = false
 
 [limits]
 min_temp = 16.0            # the one heating floor; lower is not verified on MELCloud units

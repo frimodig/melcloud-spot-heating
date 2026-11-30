@@ -27,7 +27,8 @@ the nobody-home window, keep windows). Two starting points:
 
 Most optional rules have `enabled` in their section, and `enabled = false` switches one off. The
 exceptions: the nobody-home window is off while `[nobody_home] weekday = []` (the default), keep
-windows while their lists are empty or `[above_average]` is off; the room guard (`[comfort]`) and the limits are always on; and
+windows while their lists are empty or `[above_average]` is off; the night shift's evening cooldown and sleeping
+warmth also run without it with `[night_shift] cooldown_enabled = true`; the room guard (`[comfort]`) and the limits are always on; and
 the extreme and peak rules have no switch, so raise `[extreme] cut_price` and `peak_price` to make
 them rarer.
 [How it works](how-it-works.md) says what each rule does.

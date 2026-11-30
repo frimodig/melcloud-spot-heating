@@ -378,6 +378,13 @@ def night_shift(now: datetime, prices: Optional[List["PriceInterval"]], cfg: dic
 NIGHT_COOLDOWN_REASON = "night cooldown"
 
 
+def evening_rules(cfg: dict) -> Optional[dict]:
+    """[night_shift] when its evening cooldown and sleeping cap run: with the night shift, or on their own
+    with `cooldown_enabled` while the night's price-following is off."""
+    ns = cfg.get("night_shift")
+    return ns if ns and (ns.get("enabled", True) or ns.get("cooldown_enabled", False)) else None
+
+
 def night_cooldown(local: datetime, base: float, cfg: dict, holiday: bool,
                    unit: Optional[str]) -> Optional[Tuple[float, str]]:
     """(cut C, reason) for the night shift units' stepped cooldown before the night, else None.
@@ -386,7 +393,7 @@ def night_cooldown(local: datetime, base: float, cfg: dict, holiday: bool,
     night window starts (midnight): a house sitting well above the night temperature is eased down in
     steps, so it reaches the night temperature without a jump. Only when the schedule is at least
     `cooldown_min_gap` above the night's base temperature, for the night_shift units."""
-    ns = optional(cfg, "night_shift")
+    ns = evening_rules(cfg)
     if not ns or not ns.get("cooldown") or (unit is not None and unit not in ns.get("units", [])):
         return None
     night_start = datetime.combine(local.date(), clock(ns["weekend" if holiday or local.weekday() >= 5 else "weekday"][0]),
@@ -400,7 +407,7 @@ def night_cooldown(local: datetime, base: float, cfg: dict, holiday: bool,
 def night_max_temp(local: datetime, cfg: dict, holiday: bool, unit: Optional[str]) -> Optional[float]:
     """The warmest target a night shift unit may run while people sleep, from the first cooldown step to the end of
     the night (a comfort pre-heat before the morning is exempt), else None."""
-    ns = optional(cfg, "night_shift")
+    ns = evening_rules(cfg)
     if not ns or "max_temp" not in ns or (unit is not None and unit not in ns.get("units", [])):
         return None
     first = clock(min((s for s, _ in ns.get("cooldown", [])), default="24:00"))
@@ -1074,7 +1081,7 @@ def configured_unit_names(cfg: dict) -> set:
     names = set(u.get("names", [])) | {n for g in u.get("outdoor_groups", []) for n in g}
     for table in ("offsets", "cool_offsets", "solar_weight"):
         names |= set(u.get(table, {}))
-    names |= set((optional(cfg, "night_shift") or {}).get("units", []))
+    names |= set((evening_rules(cfg) or {}).get("units", []))
     aa = optional(cfg, "above_average") or {}
     names |= {n for key in ("keep_weekday", "keep_weekend") for w in aa.get(key, []) for n in w.get("units", [])}
     return names

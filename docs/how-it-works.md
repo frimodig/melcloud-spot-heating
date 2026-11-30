@@ -129,7 +129,8 @@ a peak. The page's chart shows the night shift units' night.
 schedule and from 23:00 1 C under (`cooldown`), while the schedule is at least 1.5 C above the
 night's temperature; in the example house that is 21 C at 22:00 and 19.5 C at 23:00, then 19 C from
 midnight. A cheap boost gives way to it. From 22:00 to the end of the night they never run above
-21 C (`max_temp`), except in the comfort pre-heat before the morning.
+21 C (`max_temp`), except in the comfort pre-heat before the morning. Both come with the night shift;
+`cooldown_enabled = true` keeps them for the night shift units with `enabled = false`.
 
 ## The room and the limits
 
