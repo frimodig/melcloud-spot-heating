@@ -11,8 +11,7 @@ line and a hand-written file all do the same thing.
 | Someone home on a weekday | Home (the switch) | `--home today\|week\|<end time>\|off` | `HOME` |
 | Holiday schedule | (use Home) | `--control holiday on\|off\|<end time>` | `HOLIDAY` |
 | Heating or cooling | Season | `--season heat\|cool` | `SEASON` |
-| Normal heat right now | Normal heat now | `--control normal on\|off` | `NORMAL` |
-| Leave the units alone | Control | `--control pause on\|hold\|off` | `PAUSE` |
+| Leave the units alone, at the base temperature or after getting the rooms there | Control | `--control pause on\|now\|hold\|off` | `PAUSE` |
 | Every unit off (maintenance) | Settings (the cog), Maintenance mode | `--control maintenance on\|off` | `MAINTENANCE` |
 | A warmer or cooler house for good | Settings (the cog), Base temperature | `--control base <C>\|default` | `BASE_TEMP` |
 
@@ -65,6 +64,7 @@ Each press is one step (`[nudge] step`, 1 C) for 3 hours from the last press (`h
   no more. While away it lifts the away temperature toward the plan.
 - **Too hot** takes back a raise, then a lift, then lowers the plan, down to 2 C under it.
 - **+1 h** adds an hour; **Cancel now** returns to the plan straight away.
+- While control is off, the page refuses both: nothing would apply them.
 
 ## Away, Normal, Home
 
@@ -135,22 +135,47 @@ it can be. Units away switched off for a cooling trip are always left to away. I
 the next run retries it; until then the unit is controlled in the mode it is in (a multi-split's
 group is left alone).
 
-## Normal heat now
+## Control off
 
-A reset for a house gone too hot or too cold: every unit goes to `[normal] temp` (21 C) at once,
-whatever the season and the plan say, with the fans at full speed (`fan_full`). Units on one outdoor
-unit get one mode from their rooms' average temperature; a self-contained unit goes by its own room:
-heat below 21 C, cool above. Units that are off are switched on. When every room has reached 21 C,
-or after 4 hours (`timeout_hours`), or when cancelled, the units return to the season's mode, the
-plan and auto fans.
+The page's Control button asks how to leave the units. Both choices go to the season's default:
+in the heating season the [base temperature](#base-temperature) (the one set in the cog; 21 C in
+the examples below), in the cooling season `[cool] temp` (23 C). The buttons show it.
 
-## Pause
+- **Set to default (21 C)** (`--control pause on`): every unit that is on, in heat or cool, gets 21 C
+  in the season's mode with an auto fan, then the controller leaves them alone. Units that are off
+  stay off, and so does a unit someone changed by hand since the controller last wrote to it, or
+  one on a manual hold (`manual_hold_minutes`). A unit the drive below put in its mode gets the
+  write anyway. Hands off forgets what the controller wrote, so after Control off every running
+  unit gets it.
+- **Go to 21 C now** (`--control pause now`) is for a house gone too hot or too cold. Every unit goes
+  to 21 C at once, whatever the season and the plan say, switched on and with the fans at full
+  speed (`[normal] fan_full`). Units on one outdoor unit share one mode, from their rooms' average:
+  heat below 21 C, cool otherwise (only modes in `[control] allowed_modes`); a self-contained unit
+  goes by its own room. The target stays within that mode's limits. The mode stays until
+  the end, so a room that overshoots is not turned back. When every room it can read has reached
+  21 C, or after 4 hours (`[normal] timeout_hours`), it does what Set to default does; the units it
+  switched on stay on. A unit it left in another mode (one someone switched off meanwhile, or one
+  on an outdoor unit that keeps its mode, below) returns to the season's mode when control is back
+  on. The button reads "going to 21 °C" until then.
+- `--control pause hold`, or an empty PAUSE file, leaves the units alone without any write. While
+  going to 21 C, `--control pause hold` acts as Set to default, and while that last write is still
+  due it changes nothing, so no unit is left in the other mode at full fan.
+- The Control button again, `--control pause off` or `rm PAUSE`, resumes: the plan at once, with no
+  manual hold for changes people made while it was off. Pressed while going to 21 C, the units
+  return to the season's mode, the plan and auto fans.
 
-- `--control pause on` (the page's off switch) writes one safe target to every unit (`[pause]
-  heat_temp`, 21 C; cooling units their cooling target), then leaves them alone. A failed write is
-  retried at the next run; a unit someone has just changed by hand is not written.
-- `--control pause hold`, or `touch PAUSE`, leaves them alone without that write.
-- `--control pause off`, or `rm PAUSE`, resumes.
+The PAUSE file holds the phase: `now <until>` while going there, `settle …` while the last write is
+due, empty when hands off. Each unit gets the last write once; a unit that can't be read gets it on
+a later run, and the phase ends when every unit has had it. A unit that stays unreadable keeps the
+phase open (every run then fails, which the heartbeat reports); `--control pause off`, or taking it
+out of `[units] names`, ends it. Likewise when control comes back on: each unit returns to the plan
+once, including one an earlier Go now left behind.
+
+Units on one outdoor unit never heat and cool at once. When one of them can't be read, or one that
+is not switched runs in the other mode, the rest keep their mode and get only the temperature (the
+plan's, when control comes back on) and an auto fan; with control back on they return to the
+season's mode together once all of them can be read. While the [circuit
+breaker](operations.md#when-something-fails) is open, the off switch waits like every other run.
 
 While paused nothing is written, a person's change on a unit stays, and the heartbeat still pings. To
 remove the controller entirely, delete its cron line.
@@ -171,7 +196,8 @@ price rules shift around that as before.
 - **Bounds:** `[limits] min_temp` to `max_temp` (16-22 C by default). Every target is held to those
   limits anyway, so to allow a warmer base, raise `max_temp` in `config.local.toml` first.
 - **What stays:** the floors and fixed temperatures (`[limits]`, the nobody-home and Away floors,
-  the sleeping cap, "Normal heat now", the off switch's temperature) and the `--report` baseline.
+  the sleeping cap) and the `--report` baseline.
+- **The off switch** sets the units to the base temperature ([control off](#control-off)).
 
 The file holds the temperature, e.g. `21.0`. A number outside the limits, off the step, or
 unreadable is ignored and logged, and the schedule runs as configured.
@@ -186,8 +212,8 @@ For servicing the units, cleaning the filters and the like: every unit off until
 
 - **On:** the cog in the page's header, then Maintenance mode (it asks for a confirmation), or
   `--control maintenance on`. The next run powers off every unit that is on and from then on leaves
-  them alone; a failed switch-off is retried at the next run. It replaces the off switch (`PAUSE`)
-  and "Normal heat now", so resuming means normal control.
+  them alone; a failed switch-off is retried at the next run. It replaces the off switch (`PAUSE`),
+  so resuming means normal control.
 - **While on:** a veil covers the page, with one button: Resume normal operation. Nothing is written
   to the units, a unit someone switches on by hand stays on, and the heartbeat still pings.
 - **Resume:** that button, or `--control maintenance off`. The next run switches every unit that is

@@ -135,9 +135,8 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
     if not isinstance(value, str) or len(value) > 40:
         raise Refused(t["bad_request"])
     if action == "nudge":
-        if value in ("warmer", "cooler") and o.read_normal(o.NORMAL_FILE, tz, now, cfg):
-            # "normal now" sets every unit itself and the nudge would only start when it ends
-            raise Refused(t["normal_running"])
+        if value in ("warmer", "cooler") and o.read_pause(o.PAUSE_FILE, tz)[0]:
+            raise Refused(t["control_off_first"])   # nothing would apply it while control is off
         before = o.read_nudge(o.NUDGE_FILE, tz, now)
         if value not in ("warmer", "cooler", "longer", "reset"):
             raise Refused(t["bad_request"])
@@ -176,14 +175,6 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
             raise Refused(t["season_needs_confirm"])
         quiet(o.set_season, value)
         return t[f"season_set_{value}"]
-    if action == "normal":
-        if value not in ("on", "off"):
-            raise Refused(t["bad_request"])
-        if value == "on" and not confirm:
-            raise Refused(t["normal_needs_confirm"])
-        quiet(o.set_control, "normal", value, tz, cfg)
-        temp = cfg["normal"]["temp"]
-        return t["normal_set"].format(temp=f"{temp:g}") if value == "on" else t["normal_cancelled"]
     if action == "base":
         if value != "default" and (not re.fullmatch(r"\d{1,2}(\.\d)?", value)
                                    or not o.base_temp_allowed(float(value), cfg)):
@@ -201,12 +192,13 @@ def do_action(action: str, value: str, confirm: bool, cfg: dict, now: datetime) 
         quiet(o.set_maintenance, value)
         return t["maintenance_set_on"] if value == "on" else t["maintenance_set_off"]
     if action == "pause":
-        if value not in ("on", "off"):
+        if value not in ("on", "now", "off"):
             raise Refused(t["bad_request"])
-        if value == "on" and not confirm:
+        if value != "off" and not confirm:
             raise Refused(t["pause_needs_confirm"])
         quiet(o.set_control, "pause", value, tz, cfg)
-        return t["pause_set_on"] if value == "on" else t["pause_set_off"]
+        temp = o.off_switch_temp(cfg, o.read_season(o.SEASON_FILE))
+        return t[f"pause_set_{value}"].format(temp=shown(temp, t))
     raise Refused(t["unknown_action"])
 
 
@@ -319,12 +311,9 @@ def build_status(cfg: dict, now: datetime, app_dir: Path) -> dict:
     home_on = o.holiday_active(o.HOME_FILE, tz, now)
     _, home_until = o.read_until_file(o.HOME_FILE, "HOME", tz)
     season = o.read_season(o.SEASON_FILE)
-    pause = None
-    if o.PAUSE_FILE.exists():
-        pause = "settle" if o.PAUSE_FILE.read_text(encoding="utf-8").strip() == "settle" else "hold"
+    pause, _ = o.read_pause(o.PAUSE_FILE, tz)
     telemetry = last_rows(o.monthly_path(app_dir / cfg["telemetry_file"], now, tz))
     history = last_rows(o.monthly_path(app_dir / cfg["history_file"], now, tz))
-    normal = o.read_normal(o.NORMAL_FILE, tz, now, cfg)
     units = []
     for name in sorted(telemetry):
         t, h = telemetry[name], history.get(name, {})
@@ -343,13 +332,12 @@ def build_status(cfg: dict, now: datetime, app_dir: Path) -> dict:
     return {"mode": "maintenance" if in_maintenance else "paused" if pause else mode,
             "maintenance": {"on": in_maintenance, "switching": maintenance == "switch-off"},
             "base": base_status(cfg), "season": season, "season_set": o.SEASON_FILE.exists(), "pause": pause,
+            "pause_temp": o.off_switch_temp(cfg, season),   # the off switch's choices name it
             "away": {"on": away_present, "until": until_text(away_until, tz), "temp": cfg["nobody_home"]["temp"], "dear_temp": cfg["nobody_home"]["dear_temp"],
                      "dear_price": cfg["nobody_home"]["dear_price"],
                      "preheat_hours": cfg["away"]["preheat_hours"]},
             "home": {"on": home_on, "until": until_text(home_until, tz)},
-            "nudge": nudge_status(o.read_nudge(o.NUDGE_FILE, tz, now), tz), "units": units,
-            "normal": {"on": normal is not None, "temp": cfg["normal"]["temp"],
-                       "until": until_text(normal["until"], tz) if normal else None}}
+            "nudge": nudge_status(o.read_nudge(o.NUDGE_FILE, tz, now), tz), "units": units}
 
 
 # --------------------------------------------------------------------------
@@ -681,7 +669,7 @@ async def compute_plan(app: web.Application, day_offset: int) -> Optional[dict]:
     return data
 
 
-PLAN_INPUT_FILES = ("AWAY", "HOME", "HOLIDAY", "NUDGE", "NORMAL", "SEASON", "PAUSE", "BASE_TEMP")
+PLAN_INPUT_FILES = ("AWAY", "HOME", "HOLIDAY", "NUDGE", "SEASON", "PAUSE", "BASE_TEMP")
 
 
 def plan_facts(app: web.Application, day_offset: int) -> tuple:
@@ -772,15 +760,15 @@ def page_text_json(t: dict) -> str:
     return json.dumps(t, ensure_ascii=False).replace("</", "<\\/")
 
 
-SETTING_PLACEHOLDERS = ("away_temp", "away_dear_temp", "pause_temp", "nudge_step", "nudge_hours", "cheapest_hours")
+SETTING_PLACEHOLDERS = ("away_temp", "away_dear_temp", "reach_hours", "nudge_step", "nudge_hours", "cheapest_hours")
 
 
 def with_settings(t: dict, cfg: dict) -> dict:
-    """The catalog with the texts that quote a setting filled in from the config ({pause_temp} and the
+    """The catalog with the texts that quote a setting filled in from the config ({away_temp} and the
     like); the placeholders the page fills itself are left alone."""
     nh, nudge = cfg["nobody_home"], cfg["nudge"]
     values = {"away_temp": nh["temp"], "away_dear_temp": nh["dear_temp"],
-              "pause_temp": cfg["pause"]["heat_temp"],
+              "reach_hours": cfg["normal"]["timeout_hours"],
               "nudge_step": nudge["step"], "nudge_hours": nudge["hours"],
               "cheapest_hours": cfg["web"]["cheapest_hours"]}
     shown = {k: f"{v:g}".replace(".", t.get("decimal_mark", ".")) for k, v in values.items()}

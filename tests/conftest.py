@@ -16,7 +16,7 @@ def isolated_control_files(monkeypatch, tmp_path_factory):
     """Tests must never read or write the real control files (AWAY, SEASON, PAUSE, MAINTENANCE and the rest)."""
     d = tmp_path_factory.mktemp("app")
     monkeypatch.setattr(o, "APP_DIR", d)
-    for name in ("PAUSE", "MAINTENANCE", "BASE_TEMP", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
+    for name in ("PAUSE", "MAINTENANCE", "BASE_TEMP", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "LOCK"):
         monkeypatch.setattr(o, f"{name}_FILE", d / name)
 
 

@@ -58,7 +58,8 @@ def test_the_page_renders_with_its_chart(tmp_path, language):
     out = subprocess.run(["node", str(ROOT / "tests" / "page_render.js"), str(tmp_path / "page.html"),
                           str(tmp_path / "status.json")], capture_output=True, text=True, timeout=60).stdout
     base = "21.5 °C" if language == "en" else "21,5 °C"   # the test house's 22, one step down
-    assert out.strip() == f"render OK, tomorrow OK, maintenance hidden, base {base} saveable", out
+    off = "Set to default (22 °C) / Go to 22 °C now" if language == "en" else "Aseta oletukseen (22 °C) / 22 °C heti"
+    assert out.strip() == f"render OK, tomorrow OK, maintenance hidden, base {base} saveable, off {off}", out
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

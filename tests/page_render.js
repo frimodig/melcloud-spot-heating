@@ -24,9 +24,10 @@ global.matchMedia = () => ({ matches: false, addEventListener() {} });
 try {
   eval(script + "\n;globalThis.__render = render; globalThis.__tomorrow = () => { day = \"tomorrow\"; renderChart(); };");
   __render(status);
+  const off = byId.pauseSettleText.textContent + " / " + byId.pauseReachText.textContent;   // the off switch's choices
   const veil = byId.maint.hidden === false && byId.app.inert === true && byId.maintText.textContent ? "maintenance shown"
     : byId.maint.hidden === true && byId.app.inert === false ? "maintenance hidden" : "maintenance half-shown";
   __tomorrow();
   byId.settings.onclick(); byId.baseDown.onclick();          // the settings' stepper, one step down
-  console.log("render OK, tomorrow OK, " + veil + ", base " + byId.baseVal.textContent + (byId.baseSave.disabled ? " unsaved-off" : " saveable"));
+  console.log("render OK, tomorrow OK, " + veil + ", base " + byId.baseVal.textContent + (byId.baseSave.disabled ? " unsaved-off" : " saveable") + ", off " + off);
 } catch (e) { console.log("RENDER ERROR:", e && e.stack ? e.stack.split("\n").slice(0, 4).join("\n") : e); }

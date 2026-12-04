@@ -36,7 +36,7 @@ def test_floors_and_fixed_temperatures_stay():
     moved = o.with_base_temp(CFG)
     assert min(t for _, t in moved["schedule"]["weekday"]) == 13.0             # moved, unclamped ...
     assert o.desired_setpoint(TUE_03, None, moved)[2] == CFG["limits"]["min_temp"]   # ... the floor holds
-    for key in ("limits", "nobody_home", "normal", "pause", "baseline"):
+    for key in ("limits", "nobody_home", "normal", "baseline"):
         assert moved[key] == CFG[key]
 
 

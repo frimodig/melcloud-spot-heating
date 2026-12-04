@@ -184,13 +184,13 @@ def test_a_refused_file_passes_no_start_on():
     assert datetime.now(TZ) - o.load_away(o.AWAY_FILE, TZ).since < timedelta(minutes=5)
 
 
-def test_the_end_of_normal_now_keeps_a_started_warm_up(tmp_path):
+def test_control_back_on_while_going_to_21_keeps_a_started_warm_up(tmp_path):
     away = o.Away(at(18), at(18) - timedelta(days=1))
     state = o.UnitState(tmp_path / "s.json")
     state.unit("Unit B")["warmup"] = at(18).isoformat()
     unit = HeatUnit(21.0)
     asyncio.run(o.apply_to_units([unit], at(17), prices({}), CFG, False, 5.0, None, away, state, "heat"))
-    state.data["normal"] = {"id": "x", "mode": "heat", "temp": 21.0}   # normal now has just been reached
+    state.data["normal"] = {"id": "x", "mode": "heat", "temp": 21.0}   # control back on while going to 21
     asyncio.run(o.apply_to_units([unit], at(17, 15), prices({}), CFG, False, 5.0, None, away, state, "heat"))
     assert unit.target_temperature > 17.0
 

@@ -107,7 +107,7 @@ def mock_page(tmp: Path, view: str = "page") -> str:
     """The page with its status built in, so it renders from a file with no server."""
     app_dir = tmp / "app"
     app_dir.mkdir()
-    for name in ("PAUSE", "MAINTENANCE", "BASE_TEMP", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "NORMAL", "LOCK"):
+    for name in ("PAUSE", "MAINTENANCE", "BASE_TEMP", "AWAY", "SEASON", "HOLIDAY", "HOME", "NUDGE", "LOCK"):
         setattr(o, f"{name}_FILE", app_dir / name)   # never the real control files of this checkout
     if view == "maintenance":
         o.MAINTENANCE_FILE.write_text("off\n", encoding="utf-8")

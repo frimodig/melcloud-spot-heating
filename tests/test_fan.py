@@ -27,8 +27,8 @@ class Unit:
         self.fan_speed = props.get("fan_speed", self.fan_speed)
 
 
-def run(units, now=NOW, season="heat", state=None, normal=None):
-    return asyncio.run(o.apply_to_units(units, now, None, CFG, False, 5.0, None, None, state, season, normal=normal))
+def run(units, now=NOW, season="heat", state=None):
+    return asyncio.run(o.apply_to_units(units, now, None, CFG, False, 5.0, None, None, state, season))
 
 
 def test_a_target_change_also_puts_the_fan_back_to_auto():
@@ -63,37 +63,31 @@ def test_a_season_switch_resets_the_fan_in_the_same_write():
     assert u.writes == [{"operation_mode": "heat", "target_temperature": 22.0, "fan_speed": "auto"}]
 
 
-def normal(hours=4):
-    until = NOW + timedelta(hours=hours)
-    return {"temp": 21.0, "until": until, "id": until.isoformat()}
+def drive(units, state, now=NOW):
+    return asyncio.run(o.drive_units(units, [u.name for u in units], now, NOW + timedelta(hours=4), CFG,
+                                     "heat", False, state, None))
 
 
-def test_normal_now_runs_the_fans_at_the_top_speed_and_ends_with_auto(tmp_path):
+def test_going_to_the_default_now_runs_the_fans_at_the_top_speed_and_ends_with_auto(tmp_path):
     a, b = Unit("a", fan="auto", room=25.0, mode="cool"), Unit("b", fan="auto", room=25.0, mode="cool")
     state = o.UnitState(tmp_path / "s.json")
-    run([a, b], state=state, normal=normal())
-    assert a.writes == [{"target_temperature": 21.0, "fan_speed": "5"}]   # already cool: only target and fan
+    drive([a, b], state)
+    assert a.writes == [{"target_temperature": 22.0, "fan_speed": "5"}]   # already cool: only target and fan
     a.writes.clear()
-    run([a, b], now=NOW + timedelta(minutes=15), state=state, normal=normal())
+    drive([a, b], state, now=NOW + timedelta(minutes=15))
     assert a.writes == []                                                # nothing to change while it runs
-    a.room_temperature = b.room_temperature = 21.0
-    run([a, b], now=NOW + timedelta(minutes=30), state=state, normal=normal())
+    a.room_temperature = b.room_temperature = 22.0
+    assert drive([a, b], state, now=NOW + timedelta(minutes=30)) == (True, 0)
+    asyncio.run(o.settle_units([a, b], NOW, CFG, "heat", False, state, None))   # the last write
     assert a.writes[-1]["fan_speed"] == "auto" and a.writes[-1]["operation_mode"] == "heat"
     assert a.fan_speed == b.fan_speed == "auto"
 
 
-def test_a_fan_a_person_changed_during_normal_now_is_set_back_to_full(tmp_path):
-    a, b = Unit("a", fan="auto", room=25.0, mode="cool", target=21.0), Unit("b", fan="auto", room=25.0, mode="cool", target=21.0)
+def test_a_fan_a_person_changed_while_going_there_is_set_back_to_full(tmp_path):
+    a, b = Unit("a", fan="auto", room=25.0, mode="cool", target=22.0), Unit("b", fan="auto", room=25.0, mode="cool", target=22.0)
     state = o.UnitState(tmp_path / "s.json")
-    run([a, b], state=state, normal=normal())
+    drive([a, b], state)
     a.writes.clear()
     a.fan_speed = "2"
-    run([a, b], now=NOW + timedelta(minutes=15), state=state, normal=normal())
+    drive([a, b], state, now=NOW + timedelta(minutes=15))
     assert a.writes == [{"fan_speed": "5"}]
-
-
-def test_the_fan_boost_can_be_switched_off(monkeypatch, tmp_path):
-    monkeypatch.setitem(CFG["normal"], "fan_full", False)
-    a, b = Unit("a", fan="auto", room=25.0, mode="cool"), Unit("b", fan="auto", room=25.0, mode="cool")
-    run([a, b], state=o.UnitState(tmp_path / "s.json"), normal=normal())
-    assert all("fan_speed" not in w for w in a.writes + b.writes)

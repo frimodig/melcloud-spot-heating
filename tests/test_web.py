@@ -116,7 +116,7 @@ def test_season_and_the_off_switch_need_confirmation(tmp_path):
         assert o.read_season(o.SEASON_FILE) == "cool"
         assert (await post(c, "pause", "on")).status == 400 and not o.PAUSE_FILE.exists()
         assert (await post(c, "pause", "on", confirm=True)).status == 200
-        assert o.PAUSE_FILE.read_text().strip() == "settle"
+        assert o.read_pause(o.PAUSE_FILE, TZ) == ("settle", None)
         assert (await post(c, "pause", "off")).status == 200 and not o.PAUSE_FILE.exists()   # on needs no confirm
     with_client(go, tmp_path)
 
@@ -242,24 +242,26 @@ def test_the_room_line_averages_the_units_per_quarter(tmp_path):
     assert web.room_series(cfg, now, tmp_path / "nowhere", ["13:00"]) == [None]
 
 
-def test_normal_now_needs_confirmation_and_shows_in_the_status(tmp_path):
+def test_going_to_21_now_then_off_needs_confirmation_and_shows_in_the_status(tmp_path):
     async def go(c, runs):
-        assert (await post(c, "normal", "on")).status == 400 and not o.NORMAL_FILE.exists()
-        r = await post(c, "normal", "on", confirm=True)
-        assert r.status == 200 and (await r.json())["message"] == "Laitteet asetetaan 21 °C:een." and o.NORMAL_FILE.exists()
+        assert (await post(c, "pause", "now")).status == 400 and not o.PAUSE_FILE.exists()
+        r = await post(c, "pause", "now", confirm=True)
+        assert r.status == 200 and (await r.json())["message"] == "Laitteet viedään 22 °C:een, sitten ohjaus kytketään pois."
+        assert o.read_pause(o.PAUSE_FILE, TZ)[0] == "now"
         j = await (await c.get("/api/status", headers=ME)).json()
-        assert j["normal"]["on"] is True and j["normal"]["temp"] == 21.0 and j["normal"]["until"]
-        assert (await post(c, "normal", "off")).status == 200 and not o.NORMAL_FILE.exists()   # cancel: no confirm
-        assert (await post(c, "normal", "maybe", confirm=True)).status == 400
+        assert j["mode"] == "paused" and j["pause"] == "now"
+        assert (await post(c, "pause", "off")).status == 200 and not o.PAUSE_FILE.exists()   # back on: no confirm
+        assert (await post(c, "normal", "on", confirm=True)).status == 400                   # the old action is gone
         await asyncio.sleep(1.0)
         assert len(runs) == 1
     with_client(go, tmp_path, run_delay=0.5)
 
 
-def test_the_page_has_the_normal_now_button_in_finnish(tmp_path):
+def test_the_off_switch_offers_both_choices_in_finnish(tmp_path):
     async def go(c, runs):
         html = await (await c.get("/", headers=ME)).text()
-        assert "Normaali lämpö heti" in html and "vuodenajasta riippumatta" in html
+        assert "Aseta oletukseen ({temp} °C)" in html and "{temp} °C heti" in html and "enintään 4 h" in html
+        assert "Normaali lämpö heti" not in html
     with_client(go, tmp_path)
 
 

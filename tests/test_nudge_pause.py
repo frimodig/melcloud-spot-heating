@@ -86,7 +86,7 @@ def settle(unit_list, monkeypatch, dry_run=False):
         return unit_list
     monkeypatch.setattr(o, "melcloud_devices", login)
     args = argparse.Namespace(now=TUE_19.isoformat(), dry_run=dry_run)
-    return asyncio.run(o.settle_for_pause(args, CFG, TZ))
+    return asyncio.run(o.off_switch(args, CFG, TZ, "settle", None, o.read_pause_text(), o.make_breaker(CFG)))
 
 
 def test_pause_on_settles_both_units_to_the_safe_temperature_then_hands_off(monkeypatch):
@@ -94,8 +94,16 @@ def test_pause_on_settles_both_units_to_the_safe_temperature_then_hands_off(monk
     cut = Unit("Unit A", target=17.0)        # left on a price cut
     hot = Unit("Unit B", target=23.5)
     assert settle([cut, hot], monkeypatch) == 0
-    assert cut.writes == [{"target_temperature": 21.0}] and hot.writes == [{"target_temperature": 21.0}]
+    assert cut.writes == [{"target_temperature": 22.0}] and hot.writes == [{"target_temperature": 22.0}]  # the base
     assert o.PAUSE_FILE.exists() and o.PAUSE_FILE.read_text().strip() == ""   # now a plain pause
+
+
+def test_pause_on_follows_the_base_temperature_set_in_the_settings(monkeypatch):
+    o.set_base_temp("20", CFG)                # the cog: two degrees under the test house's 22
+    o.set_control("pause", "on", TZ, CFG)
+    unit = Unit("Unit A", target=17.0)
+    assert settle([unit], monkeypatch) == 0
+    assert unit.writes == [{"target_temperature": 20.0}]
 
 
 def test_a_failed_settle_keeps_the_pause_open_for_the_next_run(monkeypatch):
@@ -106,7 +114,7 @@ def test_a_failed_settle_keeps_the_pause_open_for_the_next_run(monkeypatch):
         raise OSError("down")
     broken.set = boom
     assert settle([broken], monkeypatch) == 1
-    assert o.PAUSE_FILE.read_text().strip() == "settle"
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("settle", None)
 
 
 def test_pause_hold_leaves_the_units_alone_and_a_settled_pause_does_nothing(monkeypatch):
@@ -119,10 +127,10 @@ def test_the_live_run_routes_a_settle_pause(monkeypatch):
     o.set_control("pause", "on", TZ, CFG)
     called = []
 
-    async def fake_settle(args, cfg, tz):
-        called.append(1)
+    async def fake_settle(args, cfg, tz, pause, until, text, breaker):
+        called.append(pause)
         return 0
-    monkeypatch.setattr(o, "settle_for_pause", fake_settle)
+    monkeypatch.setattr(o, "off_switch", fake_settle)
     monkeypatch.setattr(o, "setup_logging", lambda cfg: None)
     assert o.main(["--config", str(ROOT / "config.toml"), "--dry-run"]) == 0
-    assert called == [1]
+    assert called == ["settle"]

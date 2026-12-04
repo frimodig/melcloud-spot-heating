@@ -353,13 +353,13 @@ def test_a_kotona_day_looks_for_the_cheapest_hours_in_the_daytime():
     assert web.summarise_plan({"rows": rows, "now_index": 0}, CFG, True)["cheapest"]["from"] == "10:00"
 
 
-def test_the_cards_say_what_away_does_in_each_season_and_why_normal_has_no_figure(tmp_path):
+def test_the_cards_say_what_away_does_in_each_season(tmp_path):
     async def trigger(app_dir):
         return 0
 
     async def go(c, app):
         html = await (await c.get("/", headers=ME)).text()
-        for text in ("laitteet pois päältä", "Laitteet käynnistyvät", "s.away.temp", "kesto riippuu huonelämpötiloista"):
+        for text in ("laitteet pois päältä", "Laitteet käynnistyvät", "s.away.temp"):
             assert text in html, text
         o.AWAY_FILE.write_text("")
         j = await (await c.get("/api/status", headers=ME)).json()

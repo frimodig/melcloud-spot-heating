@@ -246,12 +246,8 @@ max = 2.0
 hours = 3.0
 
 [normal]
-temp = 21.0
 timeout_hours = 4.0
 fan_full = true
-
-[pause]
-heat_temp = 21.0
 
 [estimate]
 wh_per_degree_quarter = 2.0

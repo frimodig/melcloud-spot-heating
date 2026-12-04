@@ -155,8 +155,6 @@
   .presence button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
   .presence button:focus-visible { outline: 2px solid var(--frame); }
   button.warm { background: var(--heat); color: #fff; } button.coolb { background: var(--cool); color: #fff; }
-  button.wide { grid-column: 1 / -1; }
-  button.ghost { background: transparent; border: 2px solid var(--frame); color: var(--ink); }
   .msg { min-height: 1.4em; margin: 0 4px; font-weight: 600; font-size: .95rem; }
 
   dialog { border: 0; border-radius: 28px; padding: 22px; width: min(92vw, 440px); background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
@@ -167,6 +165,7 @@
   dialog button { font: inherit; font-weight: 650; min-height: 52px; border-radius: 16px; border: 0; background: var(--ink); color: var(--surface); cursor: pointer; padding: 8px 12px; }
   dialog button.tonal { background: var(--tonal); color: var(--ink); }
   dialog button.danger { background: var(--bad); color: #fff; }
+  dialog button small { display: block; font-weight: 500; opacity: .8; font-size: .8rem; line-height: 1.3; margin-top: 2px; }
   input[type=datetime-local] { font: inherit; padding: 13px; width: 100%; border-radius: 14px; border: 2px solid var(--line); background: var(--bg); color: var(--ink); }
   label { font-size: .88rem; color: var(--muted); }
   [hidden] { display: none !important; }
@@ -236,7 +235,6 @@
     </div>
     <button class="act" id="season">{{season}}<small id="seasonState"></small></button>
     <button class="act" id="pause">{{control}}<small id="pauseState"></small></button>
-    <button class="act wide ghost" id="normal">{{normal_now}}<small id="normalState"></small></button>
   </section>
   <p class="msg" id="msg" role="status"></p>
 
@@ -320,6 +318,14 @@
   </div>
 </div>
 
+<dialog id="dPause"><h2>{{confirm_pause_title}}</h2>
+  <p>{{confirm_pause_text}}</p>
+  <div class="stack">
+    <button id="pauseSettle"><span id="pauseSettleText"></span><small>{{pause_settle_sub}}</small></button>
+    <button id="pauseReach"><span id="pauseReachText"></span><small id="pauseReachSub"></small></button>
+    <button class="tonal" data-close>{{cancel}}</button>
+  </div></dialog>
+
 <dialog id="dConfirm"><h2 id="cTitle"></h2><p id="cText"></p>
   <div class="stack">
     <button id="cYes" class="danger">{{confirm}}</button>
@@ -387,9 +393,6 @@ function overrides(s) {                                    // what a person has 
   if (s.home.on) out.push({chip: T.home, what: T.home_what, end: s.home.until,
     endText: T.home_end, note: s.home.until ? "" : T.until_cancelled, est: s.home.estimate,
     btns: [[T.home_off, "home", "off", "stop"]]});
-  if (s.normal.on) out.push({chip: T.normal_now, what: fill(T.normal_what, {temp: fmt(s.normal.temp)}),
-    end: s.normal.until, endText: T.normal_end, noEst: T.normal_no_estimate,
-    btns: [[T.cancel_short, "normal", "off", "stop"]]});
   return out;
 }
 function renderOverrides(s) {
@@ -446,10 +449,11 @@ function render(s) {
   for (const [id, key] of [["away", "away"], ["normalSchedule", "normal"], ["home", "home"]])
     $(id).setAttribute("aria-pressed", String(where === key));
   $("seasonState").textContent = s.season === "cool" ? T.season_cooling : s.season_set ? T.season_heating : T.season_heating_default;
-  $("normalState").textContent = s.normal.on
-    ? fill(T.normal_state_on, {temp: fmt(s.normal.temp), when: when(s.normal.until)})
-    : fill(T.normal_state_off, {temp: fmt(s.normal.temp)});
-  $("pauseState").textContent = s.pause ? T.pause_state_off : T.pause_state_on;
+  const base = {temp: fmt(s.pause_temp)};                  // the off switch's temperature: the season's default
+  $("pauseState").textContent = s.pause === "now" ? fill(T.pause_state_reaching, base) : s.pause ? T.pause_state_off : T.pause_state_on;
+  $("pauseSettleText").textContent = fill(T.pause_settle, base);
+  $("pauseReachText").textContent = fill(T.pause_reach, base);
+  $("pauseReachSub").textContent = fill(T.pause_reach_sub, base);
   renderOverrides(s);
   renderMaintenance(s.maintenance);
   renderRun(s.run);
@@ -656,11 +660,6 @@ $("normalSchedule").onclick = () => {                    // out of Away the hous
   if (state && state.away.on) send("away", "return");
   else if (state && state.home.on) send("home", "off");
 };
-$("normal").onclick = () => state && state.normal.on
-  ? send("normal", "off")
-  : confirmThen(T.confirm_normal_title,
-      fill(T.confirm_normal_text, {temp: fmt(state ? state.normal.temp : 21)}),
-      () => send("normal", "on", true));
 $("home").onclick = () => $("dHome").showModal();
 $("season").onclick = () => $("dSeason").showModal();
 function renderBase() {                                   // the settings' stepper, from the draft
@@ -686,9 +685,9 @@ $("baseSave").onclick = () => state &&
 $("maintOn").onclick = () => { $("dSettings").close();
   confirmThen(T.confirm_maintenance_title, T.confirm_maintenance_text, () => send("maintenance", "on", true)); };
 $("maintOff").onclick = () => send("maintenance", "off");
-$("pause").onclick = () => state && state.pause
-  ? send("pause", "off")
-  : confirmThen(T.confirm_pause_title, T.confirm_pause_text, () => send("pause", "on", true));
+$("pause").onclick = () => state && (state.pause ? send("pause", "off") : $("dPause").showModal());
+$("pauseSettle").onclick = () => send("pause", "on", true);   // the dialog's choice is the confirmation
+$("pauseReach").onclick = () => send("pause", "now", true);
 
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
 document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {

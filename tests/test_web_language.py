@@ -37,7 +37,7 @@ def test_the_page_is_english_by_default():
     cfg = {**LIVE, "web": {k: v for k, v in LIVE["web"].items() if k != "language"}}   # no language set
     for html in (get(cfg, "/"), get(LIVE, "/")):
         assert '<html lang="en">' in html and "<title>Heat pumps</title>" in html
-        assert ">Too cold<" in html and "Normal heat now" in html
+        assert ">Too cold<" in html and "Go to {temp} °C now" in html
         assert "Liian kylmä" not in html and "Lämmitys" not in html
 
 
@@ -105,12 +105,12 @@ def test_english_reasons_and_pills():
 
 def test_the_page_quotes_the_configured_values_not_fixed_numbers():
     cfg = o.load_config(ROOT / "config.toml")
-    cfg = {**cfg, "pause": {"heat_temp": 19.0}, "nudge": {**cfg["nudge"], "step": 0.5, "hours": 2.0},
+    cfg = {**cfg, "nudge": {**cfg["nudge"], "step": 0.5, "hours": 2.0},
            "nobody_home": {**cfg["nobody_home"], "temp": 18.0, "dear_temp": 17.0},
            "web": {**cfg["web"], "language": "fi"}}
     html = web.render_page(cfg)
-    assert "+0,5 °C, 2 h" in html and "17–18 °C" in html and "asetetaan 19 °C:een" in html
-    assert "{pause_temp}" not in html and "{nudge_step}" not in html
+    assert "+0,5 °C, 2 h" in html and "17–18 °C" in html
+    assert "{reach_hours}" not in html and "{nudge_step}" not in html
 
 
 # --- a person's own language: kept by login, the server's [web] language is the default ---------------

@@ -216,11 +216,14 @@ def test_too_cold_while_away_in_a_peak_lifts_the_cut():
     assert house.run(at(10, 1)) == {"Unit A": 17.0, "Unit B": 17.0}
 
 
-def test_too_cold_during_normal_now_is_refused_with_a_reason():
-    o.set_control("normal", "on", TZ, CFG)
-    with pytest.raises(web.Refused, match="Normaali lämpö heti"):
-        press("warmer", datetime.now(TZ))
+@pytest.mark.parametrize("pause", ["on", "now", "hold"])
+def test_too_cold_or_too_hot_while_control_is_off_is_refused_with_a_reason(pause):
+    o.set_control("pause", pause, TZ, CFG)
+    for value in ("warmer", "cooler"):
+        with pytest.raises(web.Refused, match="Ohjaus on pois päältä"):
+            press(value, datetime.now(TZ))
     assert not o.NUDGE_FILE.exists()
+    assert press("reset", datetime.now(TZ))                              # cancelling one still works
 
 
 def test_too_hot_while_away_goes_down_to_the_one_heating_floor():

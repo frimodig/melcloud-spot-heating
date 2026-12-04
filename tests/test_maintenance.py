@@ -68,12 +68,11 @@ def history():
 
 # ---- the command ---------------------------------------------------------------
 
-def test_maintenance_on_replaces_the_off_switch_and_normal_now_and_off_asks_for_the_resume():
-    o.PAUSE_FILE.write_text("")
-    o.NORMAL_FILE.write_text("2026-11-10T21:00+02:00\n")
+def test_maintenance_on_replaces_the_off_switch_and_off_asks_for_the_resume():
+    o.PAUSE_FILE.write_text("now 2026-11-10T21:00+02:00\n")
     assert o.set_control("maintenance", "on", TZ, CFG) == 0
     assert o.read_maintenance(o.MAINTENANCE_FILE) == "switch-off"
-    assert not o.PAUSE_FILE.exists() and not o.NORMAL_FILE.exists()
+    assert not o.PAUSE_FILE.exists()
     assert o.set_control("maintenance", "off", TZ, CFG) == 0
     assert o.read_maintenance(o.MAINTENANCE_FILE) == "resume"
 

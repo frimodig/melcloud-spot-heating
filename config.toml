@@ -299,19 +299,15 @@ step = 1.0
 max = 2.0
 hours = 3.0
 
-# `--control normal on` (the page's "Normal heat now"): all units go to `temp` at once, heating or
-# cooling by the average room temperature, whatever the season and plan say. It ends when every room
-# has reached the temperature (or after `timeout_hours`), and the units return to the season / the plan.
 # Every target the controller writes also sets the fan back to auto.
+# `--control pause now` (the off switch's "Go to <default> now"): all units go to the season's default
+# (heating: the base temperature, the schedule's warmest entry or the one set in the page's settings;
+# cooling: [cool] temp) at once, heating or cooling by the average room temperature, whatever the season
+# and plan say, until every room has reached it (or after `timeout_hours`); then what `--control pause on`
+# (the page's "Set to default") does: that temperature in the season's mode with auto fans, and hands off.
 [normal]
-temp = 21.0
 timeout_hours = 4.0
 fan_full = true      # fans at their top speed while it runs; back to auto when it ends
-
-# `--control pause on` (the page's off switch): all units get one flat write of heat_temp (cooling
-# units: the cooling setpoint), then the controller leaves them alone until `--control pause off`.
-[pause]
-heat_temp = 21.0
 
 # The remote page (web.py): loopback only, put `tailscale serve` in front of it. Keep host on 127.0.0.1:
 # the page trusts the login header, which only the proxy may set; reachable from elsewhere, anyone
@@ -407,7 +403,7 @@ room_max = 25.5
 # Names as printed by --list. Empty list = control every air-to-air unit.
 names = []
 # Units that share one outdoor unit (a multi-split), one list per outdoor unit. They always run in the
-# same mode: differing modes stop the controller from changing them, and "normal now" picks one mode
+# same mode: differing modes stop the controller from changing them, and `pause now` picks one mode
 # for them. Every unit not listed has its own outdoor unit. Empty = all units self-contained.
 outdoor_groups = []
 

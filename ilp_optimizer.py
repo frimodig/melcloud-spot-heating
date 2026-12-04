@@ -31,7 +31,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 APP_DIR = Path(__file__).resolve().parent
-PAUSE_FILE = APP_DIR / "PAUSE"
+PAUSE_FILE = APP_DIR / "PAUSE"   # control off: "settle", "now <until>" or empty (read_pause)
 # Maintenance mode: every unit powered off until cancelled. "switch-off" = the next run powers them off,
 # "off" = they are off and the controller leaves them alone, "resume" = the next run powers them on again.
 MAINTENANCE_FILE = APP_DIR / "MAINTENANCE"
@@ -39,7 +39,6 @@ BASE_TEMP_FILE = APP_DIR / "BASE_TEMP"  # e.g. "21.0": the schedule moved so its
 AWAY_FILE = APP_DIR / "AWAY"
 SEASON_FILE = APP_DIR / "SEASON"    # "heat" or "cool"; missing or unreadable = heat (the safe default)
 HOLIDAY_FILE = APP_DIR / "HOLIDAY"  # weekend schedule every day (school holidays)
-NORMAL_FILE = APP_DIR / "NORMAL"    # expiry date-time: "go to normal temperature now" is active
 NUDGE_FILE = APP_DIR / "NUDGE"      # "+1.0 <until>": a temporary too-cold / too-hot correction
 LOCK_FILE = APP_DIR / "run.lock"    # held for the length of a live run
 RUN_SKIPPED = 75   # exit code of a run that waited (--lock-wait, the page's) but wrote nothing: the lock
@@ -135,6 +134,14 @@ def read_base_temp(path: Path, cfg: dict) -> Optional[float]:
     return temp
 
 
+def base_temp_now(cfg: dict) -> float:
+    """The base temperature in force: the one chosen in the settings (BASE_TEMP), else the configured
+    schedule's warmest entry. The off switch sets the units to it. A cfg already moved by
+    with_base_temp gives the same."""
+    chosen = read_base_temp(BASE_TEMP_FILE, cfg)
+    return schedule_top(cfg) if chosen is None else chosen
+
+
 def base_temp_allowed(temp: float, cfg: dict) -> bool:
     lim = cfg["limits"]
     steps = temp / lim["step"]
@@ -144,7 +151,7 @@ def base_temp_allowed(temp: float, cfg: dict) -> bool:
 def with_base_temp(cfg: dict) -> dict:
     """The config with every [schedule] entry moved by the same amount, so the warmest is the base
     temperature in the BASE_TEMP file; unchanged without one. The floors and the other fixed
-    temperatures ([limits], [nobody_home], [normal], [pause], [baseline]) stay as they are."""
+    temperatures ([limits], [nobody_home], [baseline]) stay as they are."""
     base = read_base_temp(BASE_TEMP_FILE, cfg)
     if base is None:
         return cfg
@@ -1239,7 +1246,7 @@ def set_home(value: str, tz: ZoneInfo, now: Optional[datetime] = None) -> int:
     return 0
 
 
-CONTROLS = ("away", "holiday", "pause", "nudge", "normal", "maintenance", "base")  # NAME -> the NAME_FILE constant, looked up when used
+CONTROLS = ("away", "holiday", "pause", "nudge", "maintenance", "base")  # NAME -> the NAME_FILE constant, looked up when used
 
 
 @dataclass(frozen=True)
@@ -1310,22 +1317,40 @@ def current_cut(cfg: dict, now: datetime) -> Optional[float]:
     return max(gaps) if gaps else None
 
 
-def read_normal(path: Path, tz: ZoneInfo, now: datetime, cfg: dict) -> Optional[dict]:
-    """NORMAL file: the expiry date-time. Returns {temp, until, id} while active, None when the file
-    is missing, expired or unreadable (a typo must not hold the house at one temperature)."""
+def read_pause_text() -> Optional[str]:
+    """The PAUSE file's text as it stands, None without one: what a run of the off switch compares
+    with before it moves the file on."""
+    try:
+        return PAUSE_FILE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+
+
+def settle_text(at: datetime) -> str:
+    """PAUSE `settle`, stamped with when it began so each settle phase is its own (off_switch keeps
+    which units it has done under it)."""
+    return f"settle {at.isoformat()}\n"   # to the microsecond: two presses in one second are two phases
+
+
+def read_pause(path: Path, tz: ZoneInfo) -> tuple:
+    """PAUSE file: (None, None) when control is on; ("settle", None): the next run sets the off
+    switch's temperature, then hands off; ("now", until): the units go to it at once, heating or
+    cooling, until the rooms are there or `until`, then the same (off_switch); ("hold", None): hands
+    off. A `now` whose time can't be read counts as settle: control still goes off at that temperature."""
     try:
         text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
-        return None
-    try:
-        until = datetime.fromisoformat(text)
-        until = until if until.tzinfo else until.replace(tzinfo=tz)
-    except ValueError:
-        log.error("NORMAL file must hold an expiry date-time, ignoring it: %r", text[:30])
-        return None
-    if now >= until:
-        return None
-    return {"temp": cfg["normal"]["temp"], "until": until, "id": text}
+        return None, None
+    if text == "settle" or text.startswith("settle "):
+        return "settle", None
+    if text.startswith("now"):
+        try:
+            until = datetime.fromisoformat(text[3:].strip())
+        except ValueError:
+            log.error("PAUSE file says %r, not now <date-time>: setting the safe temperature instead", text[:40])
+            return "settle", None
+        return "now", until if until.tzinfo else until.replace(tzinfo=tz)
+    return "hold", None
 
 
 def set_nudge(value: str, tz: ZoneInfo, cfg: dict, now: Optional[datetime] = None) -> int:
@@ -1384,8 +1409,9 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
     """The --control command: write or remove one control file. Returns an exit code.
 
     away / holiday: `on` (until removed), an ISO date-time, or `off`; pause: `on` (put all units
-    on a safe setpoint, then hands off), `hold` (hands off at once) or `off`; nudge: warmer, cooler
-    or reset. Anything else is refused: a file with a typo would be ignored anyway.
+    on a safe setpoint, then hands off), `now` (get the rooms to it first, heating or cooling), `hold`
+    (hands off at once) or `off`; nudge: warmer, cooler or reset. Anything else is refused: a file
+    with a typo would be ignored anyway.
     """
     if name == "nudge":
         return set_nudge(value, tz, cfg)
@@ -1393,26 +1419,27 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
         return set_maintenance(value)
     if name == "base":
         return set_base_temp(value, cfg)
-    if name == "normal":
-        if value == "off":
-            NORMAL_FILE.unlink(missing_ok=True)
-            print("NORMAL cancelled: the units return to the plan at the next run")
-            return 0
-        if value != "on":
-            print(f"--control normal takes on or off, not {value!r}")
-            return 2
+    if name == "pause" and value == "now":
         hours = cfg["normal"]["timeout_hours"]
         until = datetime.now(tz) + timedelta(hours=hours)
-        NORMAL_FILE.write_text(until.isoformat(timespec="seconds") + "\n", encoding="utf-8")
-        print(f"NORMAL on: all units go to the normal temperature now, for at most {hours:g} h")
+        PAUSE_FILE.write_text(f"now {until.isoformat(timespec='seconds')}\n", encoding="utf-8")
+        temp = off_switch_temp(cfg, read_season(SEASON_FILE))
+        print(f"PAUSE now: the units go to {temp:g} C at once (for at most {hours:g} h), "
+              "then the controller leaves them alone")
         return 0
     path = globals()[f"{name.upper()}_FILE"]
     if value == "off":
         path.unlink(missing_ok=True)
         print(f"{name.upper()} removed")
         return 0
+    if name == "pause" and value == "hold" and read_pause(PAUSE_FILE, tz)[0] == "settle":
+        print("PAUSE is setting the units to the default: it holds once they are set")
+        return 0   # a unit the drive left in the other mode at full fan still gets its last write
+    if name == "pause" and value == "hold" and read_pause(PAUSE_FILE, tz)[0] == "now":
+        value = "on"   # the units may be in the other mode at full fan: end the drive as Set to default does
+        print("PAUSE was going to the off switch's temperature: hold sets the units to it instead")
     if name == "pause" and value in ("on", "hold"):
-        path.write_text("settle\n" if value == "on" else "", encoding="utf-8")
+        path.write_text(settle_text(datetime.now(tz)) if value == "on" else "", encoding="utf-8")
         print("PAUSE on: the next run sets a safe temperature, then the controller leaves the units alone"
               if value == "on" else "PAUSE on: the controller leaves the units as they are")
         return 0
@@ -1441,18 +1468,17 @@ def set_control(name: str, value: str, tz: ZoneInfo, cfg: Optional[dict] = None)
             path.write_text(until.isoformat(timespec="minutes") + since + "\n", encoding="utf-8")
             print(f"{name.upper()} until {until.astimezone(tz):%a %d.%m. %H:%M}")
             return 0
-    what = "on, hold, off" if name == "pause" else "on, off or an ISO date-time"
+    what = "on, now, hold, off" if name == "pause" else "on, off or an ISO date-time"
     print(f"--control {name} takes {what}, not {value!r}")
     return 2
 
 
 def set_maintenance(value: str) -> int:
-    """--control maintenance on|off. On replaces the off switch (PAUSE) and "normal now": after
-    maintenance the controller is back in charge."""
+    """--control maintenance on|off. On replaces the off switch (PAUSE): after maintenance the
+    controller is back in charge."""
     if value == "on":
         MAINTENANCE_FILE.write_text("switch-off\n", encoding="utf-8")
         PAUSE_FILE.unlink(missing_ok=True)
-        NORMAL_FILE.unlink(missing_ok=True)
         print("MAINTENANCE on: the next run switches every unit off, then the controller leaves them alone")
         return 0
     if value == "off":
@@ -2326,7 +2352,6 @@ async def apply_to_units(
     home: bool = False,
     telemetry: Optional[Path] = None,
     nudge: "Nudge | float" = 0.0,
-    normal: Optional[dict] = None,
     power_on: bool = False,
 ) -> int:
     """Set the desired target on each unit that needs it. Returns failure count.
@@ -2392,71 +2417,30 @@ async def apply_to_units(
             except Exception:
                 log.exception("%s: could not write telemetry", device.name)
 
-    # "Normal now" (the NORMAL file, the page's reset button): every unit goes to the normal
-    # temperature at once, whatever the season and the plan say. Units on one outdoor unit cannot heat
-    # and cool at once, so each outdoor group gets one mode from its rooms' average temperature (heat
-    # if below the temperature, else cool); a self-contained unit goes by its own room. It ends when
-    # every room has reached the temperature, when the file is removed, or when it expires; then each
-    # unit returns to the season's mode and the plan. State lives in unit_state so a session survives
-    # from run to run.
+    # Control back on while units are still marked by the off switch's drive (drive_mark): they may be
+    # in the other mode with the fan at full speed, so each returns once to the season's mode, the plan
+    # and an auto fan, and leaves the mark; the others run as usual.
     handled = set()
 
-    async def normal_step() -> int:
+    async def return_step() -> int:
         fails = 0
-        controlled = [d for d in readable if not names or d.name in names]
+        mark = unit_state.data["normal"]
+        if "modes" not in mark:   # an older version's session: every unit
+            mark["modes"] = {d.name: mark.get("mode", "heat") for d in devices if not names or d.name in names}
+        for name in [n for n in marked(mark) if (names and n not in names) or n not in {d.name for d in devices}]:
+            unmark(mark, name)   # no longer controlled or gone from MELCloud: nothing to return
+        controlled = [d for d in readable if d.name in marked(mark)]
         handled.update(d.name for d in controlled)
-        sess = unit_state.data.get("normal")
-        if normal and (not sess or sess["id"] != normal["id"]):
-            modes = {}
-            for group in outdoor_groups(cfg, [d.name for d in controlled]):
-                rooms = [d.room_temperature for d in controlled
-                         if d.name in group and d.room_temperature is not None]
-                mode = "heat" if not rooms or sum(rooms) / len(rooms) < normal["temp"] else "cool"
-                modes.update({name: mode for name in group})
-            sess = {"id": normal["id"], "modes": modes, "temp": normal["temp"]}
-        temp = sess["temp"]
-        # (a session saved before the modes were per unit has one "mode" for all)
-        mode_of = lambda d: sess.get("modes", {}).get(d.name, sess.get("mode", "heat"))
-        reached = [d.room_temperature is None
-                   or (d.room_temperature >= temp if mode_of(d) == "heat" else d.room_temperature <= temp)
-                   for d in controlled]
-        if normal and not all(reached):
-            if not dry_run:
-                unit_state.data["normal"] = sess
-            for d in controlled:
-                mode = mode_of(d)
-                props = {}
-                if not d.power:
-                    props["power"] = True
-                if d.operation_mode != mode:
-                    props["operation_mode"] = mode
-                if d.target_temperature is None or abs(d.target_temperature - temp) >= 0.25:
-                    props["target_temperature"] = temp
-                fast = fastest_fan(d) if cfg.get("normal", {}).get("fan_full", True) else None
-                if fast and d.fan_speed != fast:
-                    props["fan_speed"] = fast      # to get there quickly; auto again when it ends
-                if not props:
-                    log.info("%s: normal %s %.1f, room %s", d.name, mode, temp, d.room_temperature)
-                    continue
-                if dry_run:
-                    log.info("%s: DRY-RUN would write %s for normal", d.name, props)
-                    continue
-                try:
-                    await with_retry(lambda: d.set(props), f"{d.name} normal temperature", cfg)
-                except Exception:
-                    fails += 1
-                    log.exception("%s: normal temperature write failed", d.name)
-                    record(d, "normal-failed", d.target_temperature, reason=f"{mode} {temp}")
-                    continue
-                log.info("%s: normal temperature, %s %.1f (room %s)", d.name, mode, temp, d.room_temperature)
-                record(d, "normal-set", d.target_temperature, final=temp, reason=f"normal now, {mode}")
-                memory = unit_state.unit(d.name)
-                memory["last_target"] = temp
-            return fails
-        # Over: reached (or already there), cancelled, or timed out. Back to the season / the plan.
-        why = "reached" if normal else "cancelled or expired"
+        # One outdoor unit can't heat and cool at once: while a marked member can't be read, the group
+        # keeps its mode and stays marked, with the plan's target for that mode and an auto fan.
+        unread = marked(mark) - {d.name for d in readable}
+        keep = {n for g in outdoor_groups(cfg, sorted(marked(mark))) if g & unread for n in g}
         for d in controlled:
             back = season or "heat"   # the season's mode; heat when nothing says otherwise
+            if d.name in keep:
+                if d.operation_mode not in ("heat", "cool"):
+                    continue
+                back = d.operation_mode
             base, offset, final, reason = desired_setpoint(
                 now, prices, cfg, unit_offset(d.name, back), outdoor_mean, d.room_temperature,
                 away, back, holiday, sun, solar_weight(d.name), home, nudge, d.name)
@@ -2464,8 +2448,13 @@ async def apply_to_units(
             if d.operation_mode != back:
                 props["operation_mode"] = back
             props.update(fan_to(d, "auto"))
+            if d.name in keep and len(props) == 1 and d.target_temperature is not None \
+                    and abs(d.target_temperature - final) < cfg["control"]["min_change"]:
+                continue   # kept as it is: written already
+            if d.name in keep:
+                log.info("%s: keeps %s until the rest of its outdoor unit can be read", d.name, back)
             if dry_run:
-                log.info("%s: DRY-RUN normal is over (%s), would write %s", d.name, why, props)
+                log.info("%s: DRY-RUN control back on, would write %s", d.name, props)
                 continue
             try:
                 await with_retry(lambda: d.set(props), f"{d.name} back to plan", cfg)
@@ -2474,20 +2463,20 @@ async def apply_to_units(
                 log.exception("%s: could not return to the plan", d.name)
                 record(d, "normal-failed", d.target_temperature, reason=f"back to {back}")
                 continue
-            log.info("%s: normal is over (%s), back to %s, target %.1f (%s)", d.name, why, back, final, reason)
-            record(d, "normal-end", d.target_temperature, base, offset, final, f"{why}, {back}, {reason}")
+            log.info("%s: control back on, %s, target %.1f (%s)", d.name, back, final, reason)
+            record(d, "normal-end", d.target_temperature, base, offset, final, f"control back on, {back}, {reason}")
             memory = unit_state.unit(d.name)
             memory["last_target"] = final
             memory.pop("hold_until", None)
-        if not fails and not dry_run:
+            if d.name not in keep:
+                unmark(mark, d.name)
+        if not marked(mark) and not dry_run:
             unit_state.data.pop("normal", None)
-            unit_state.data["normal_end"] = True
-        elif fails:
-            unit_state.data["normal"] = sess  # keep the session: the next run retries the return
+            unit_state.data.pop("normal_end", None)   # an older version's flag, no longer used
         return fails
 
-    if unit_state is not None and (normal or unit_state.data.get("normal")):
-        failures += await normal_step()
+    if unit_state is not None and unit_state.data.get("normal"):
+        failures += await return_step()
 
     # Season: the owner chooses heating or cooling, and the controller puts every unit in that
     # mode together (one season for the house). [control] season_enforce says how hard:
@@ -2968,8 +2957,9 @@ HELD_TARGET_FIELD = {"keep": "new_target", "set": "new_target", "normal-set": "n
 
 
 def held_target(row: dict) -> Optional[float]:
-    """The target a unit really had after a history row: keep/set (and the normal-now and away
-    switch-on writes) mean new_target, hold/set-failed mean it stayed at old_target; a dry run or
+    """The target a unit really had after a history row: keep/set (and an older version's normal-set
+    and normal-end, the return to the plan and the away switch-on) mean new_target, hold/set-failed
+    mean it stayed at old_target; a dry run or
     any other row says nothing. Raises ValueError on a malformed number."""
     field = HELD_TARGET_FIELD.get(row.get("action"))
     return float(row[field]) if field and row.get(field) else None
@@ -3432,31 +3422,293 @@ async def run(args) -> int:
         lock.close()  # not left to the garbage collector: a held traceback would keep the lock
 
 
-async def settle_for_pause(args, cfg: dict, tz: ZoneInfo) -> int:
-    """PAUSE says `settle`: one flat write of [pause] heat_temp (cool: the cooling setpoint) to
-    each unit, with no price, weather, sun, nudge or per-unit offset, then the file becomes a plain
-    PAUSE and the controller leaves the units alone. A failed write is retried by the next run."""
+def off_switch_temp(cfg: dict, season: Optional[str]) -> float:
+    """The temperature the off switch leaves the units at, the season's default: heating, the base
+    temperature (the settings' cog, else the schedule's warmest entry); cooling, [cool] temp."""
+    return float(cfg["cool"]["temp"]) if season == "cool" else base_temp_now(cfg)
+
+
+def drive_mark(state: "UnitState") -> dict:
+    """unit_state "normal": the units the off switch's drive has put in a mode at full fan, {name: mode},
+    under the drive's id, and in "earlier" those an earlier drive left that this one has not yet taken
+    over. A unit leaves it with its last write (settle_units) or its return to the plan (apply_to_units).
+    The key is from when this was "normal heat now"; a session of that version, with one "mode" for
+    all units, is read as covering every unit."""
+    return state.data.get("normal") or {}
+
+
+def marked(mark: dict) -> set:
+    """The units a drive mark (drive_mark) still has to return."""
+    return set(mark.get("modes", {})) | set(mark.get("earlier", []))
+
+
+def unmark(mark: dict, name: str) -> None:
+    mark.get("modes", {}).pop(name, None)
+    if name in mark.get("earlier", []):
+        mark["earlier"].remove(name)
+
+
+async def write_off_switch(d, props: dict, why: str, cfg: dict, dry_run: bool, history: Optional[Path],
+                           now: datetime) -> bool:
+    """One write of the off switch to a unit, logged and kept in the history. False if it failed."""
+    if dry_run:
+        log.info("%s: DRY-RUN would write %s (%s)", d.name, props, why)
+        return True
+    old = d.target_temperature
+    try:
+        await with_retry(lambda: d.set(props), f"{d.name} {why}", cfg)
+    except Exception:
+        log.exception("%s: write failed (%s)", d.name, why)
+        return False
+    log.info("%s: %s, wrote %s (room %s)", d.name, why, props, d.room_temperature)
+    if history:
+        try:  # a history problem must never stop the write's bookkeeping
+            record_history(history, now, cfg, {"unit": d.name, "action": "set", "room_temp": d.room_temperature,
+                                               "old_target": old, "new_target": d.target_temperature,
+                                               "reason": why})
+        except Exception:
+            log.exception("%s: could not write history", d.name)
+    return True
+
+
+async def drive_units(units: list, controlled: List[str], now: datetime, until: datetime, cfg: dict,
+                      season: Optional[str], dry_run: bool, state: "UnitState",
+                      history: Optional[Path]) -> Tuple[bool, int]:
+    """PAUSE says `now <until>`: drive the rooms to the off switch's temperature, heating or cooling
+    whatever the season, units on and fans at their top speed ([normal] fan_full). Units on one
+    outdoor unit cannot heat and cool at once, so each outdoor group gets one mode, chosen on the
+    first run that reads all its members (heat if the rooms' average is below the temperature, else
+    cool; the season's mode when that one is not in [control] allowed_modes) and kept until the end,
+    so a room that overshoots is not turned back; a group without one yet waits. The target is held
+    to the limits of the unit's mode. Done once every unit read this run that has a mode has reached
+    its target (one that can't be read gets the last write later), or at `until`. Returns (done, failed writes). `units` are the controlled units
+    read this run, `controlled` the names of all of them."""
+    temp = off_switch_temp(cfg, season)
+    allowed = cfg["control"]["allowed_modes"]
+    sid = f"now {until.isoformat()}"
+    sess = drive_mark(state)
+    if sess.get("id") != sid or "modes" not in sess:
+        earlier = marked(sess)   # an earlier drive's units: still to return, whatever this one does
+        sess = {"id": sid, "modes": {}, **({"earlier": sorted(earlier)} if earlier else {})}
+    modes = sess["modes"]
+    read = {d.name for d in units}
+    for group in outdoor_groups(cfg, controlled):
+        known = group & modes.keys()
+        if known:        # a member added since: the group's mode
+            modes.update(dict.fromkeys(group, modes[next(iter(known))]))
+        elif group <= read:
+            rooms = [d.room_temperature for d in units if d.name in group and d.room_temperature is not None]
+            mode = "heat" if not rooms or sum(rooms) / len(rooms) < temp else "cool"
+            modes.update(dict.fromkeys(group, mode if mode in allowed else season or "heat"))
+    target = lambda name: clamp_and_round(temp, cfg, mode=modes[name])
+
+    def there(d) -> bool:
+        room = d.room_temperature
+        return room is None or (room >= target(d.name) if modes[d.name] == "heat" else room <= target(d.name))
+
+    driving = [d for d in units if d.name in modes]   # a unit that can't be read gets the last write later
+    if now >= until or (driving and all(there(d) for d in driving)):
+        return True, 0
+    fails = 0
+    for d in units:
+        mode = modes.get(d.name)
+        if mode is None:
+            log.info("%s: waiting for the rest of its outdoor unit to be read", d.name)
+            continue
+        if not dry_run:
+            state.unit(d.name).pop("hold_until", None)   # overridden: the last write must reach it
+        props = {}
+        if not d.power:
+            props["power"] = True
+        if d.operation_mode != mode:
+            props["operation_mode"] = mode
+        if d.target_temperature is None or abs(d.target_temperature - target(d.name)) >= 0.25:
+            props["target_temperature"] = target(d.name)
+        fast = fastest_fan(d) if cfg.get("normal", {}).get("fan_full", True) else None
+        if fast and d.fan_speed != fast:
+            props["fan_speed"] = fast
+        if not props:
+            log.info("%s: going to %.1f, %s, room %s", d.name, target(d.name), mode, d.room_temperature)
+            continue
+        why = f"control off: going to {target(d.name):g} C, {mode}"
+        if await write_off_switch(d, props, why, cfg, dry_run, history, now):
+            if not dry_run:
+                state.unit(d.name)["last_target"] = target(d.name)
+        else:
+            fails += 1
+    if not dry_run:
+        state.data["normal"] = sess
+    return False, fails
+
+
+async def settle_units(units: list, now: datetime, cfg: dict, season: Optional[str], dry_run: bool,
+                       state: "UnitState", history: Optional[Path], read: Optional[list] = None,
+                       controlled: Optional[List[str]] = None,
+                       known: Optional[dict] = None) -> Tuple[dict, int]:
+    """The off switch's last write, for both choices: each running unit gets the off switch's temperature
+    in the season's mode with an auto fan. Left as they are: a unit that is off, one in a mode outside
+    [control] allowed_modes, and one a person changed lately (a manual hold, or a target that differs
+    from the last one written, as apply_to_units tells), unless the drive put it in its mode. One
+    outdoor unit can't heat and cool at once: when a member that is not switched now runs in another
+    mode (it is left as it is, or was done before: `read`, every unit read this run, and `known`, the
+    modes of those done before that weren't), or one of `controlled` can't be read and wasn't done
+    before, the group keeps its modes and gets only the temperature and an auto fan. Returns
+    ({unit done: the mode it runs in, None when off}, the failed writes)."""
+    mode = season or "heat"
+    driven = marked(drive_mark(state))
+
+    def left_because(d) -> Optional[str]:
+        memory = state.unit(d.name)
+        held, last = memory.get("hold_until"), memory.get("last_target")
+        changed = (d.name not in driven and cfg["control"]["manual_hold_minutes"] and last is not None
+                   and d.target_temperature is not None
+                   and abs(d.target_temperature - last) >= cfg["control"]["min_change"])
+        return unit_skip_reason(d, cfg) or (held and datetime.fromisoformat(held) > now and "manual hold") \
+            or (changed and "changed by hand") or None
+
+    reasons = {d.name: left_because(d) for d in units}
+    read = units if read is None else read
+    running = dict(known or {})   # the members not switched now: the mode each runs in, None when off
+    running.update({d.name: d.operation_mode if d.power else None
+                    for d in read if d.name not in reasons or reasons[d.name]})
+    unknown = set(controlled or []) - {d.name for d in read} - running.keys()
+    keep = {n for g in outdoor_groups(cfg, sorted(set(controlled or []) | {d.name for d in read}))
+            if g & unknown or any(running.get(m) not in (None, mode) for m in g) for n in g}
+    done, fails = {}, 0
+    for d in units:
+        if reasons[d.name]:
+            log.info("%s: left as it is (%s)", d.name, reasons[d.name])
+            done[d.name] = d.operation_mode if d.power else None
+            continue
+        unit_mode = d.operation_mode if d.name in keep else mode
+        if d.name in keep and unit_mode != mode:
+            log.info("%s: keeps %s, the mode of its outdoor unit", d.name, unit_mode)
+        temp = clamp_and_round(off_switch_temp(cfg, season), cfg, mode=unit_mode)
+        props = {}
+        if d.operation_mode != unit_mode:
+            props["operation_mode"] = unit_mode
+        if d.target_temperature is None or abs(d.target_temperature - temp) >= 0.25:
+            props["target_temperature"] = temp
+        props.update(fan_to(d, "auto"))
+        if props and not await write_off_switch(d, props, f"control off: {temp:g} C, {unit_mode}", cfg, dry_run,
+                                                history, now):
+            fails += 1
+            continue
+        done[d.name] = unit_mode
+        if props and not dry_run:
+            state.unit(d.name)["last_target"] = temp
+    return done, fails
+
+
+async def off_switch(args, cfg: dict, tz: ZoneInfo, pause: str, until: Optional[datetime], text: str,
+                     breaker: "CircuitBreaker") -> int:
+    """One run of the off switch (read_pause). `now <until>` drives the units (drive_units); when that is
+    done the file becomes `settle` and, in the same run, the units get the last write (settle_units).
+    Each unit gets it once: the units done are kept (unit_state "settled", under the settle text), so a
+    unit that can't be read gets it on a later run without the others being written again. Once every
+    controlled unit is done the file becomes a plain hold. A run moves the file on only if nobody
+    changed it meanwhile: `text` is the file as the run found it, before the login."""
     now = parse_now(args.now, tz)
-    flat_heat = cfg["pause"]["heat_temp"]
-    flat = {**cfg, "schedule": {"weekday": [["00:00", flat_heat]], "weekend": [["00:00", flat_heat]]},
-            "units": {**cfg["units"], "offsets": {}, "cool_offsets": {}}}
+    season = read_season(SEASON_FILE)
+    names = cfg["units"]["names"]
+    history = monthly_path(APP_DIR / cfg["history_file"], now, tz)
+    telemetry = monthly_path(APP_DIR / cfg["telemetry_file"], now, tz)
+    state = UnitState(APP_DIR / cfg["unit_state_file"])
     import aiohttp
 
     try:
         async with aiohttp.ClientSession() as session:
             devices = await with_retry(lambda: melcloud_devices(session), "MELCloud login", cfg)
-            failures = await apply_to_units(
-                devices, now, None, flat, args.dry_run, None, None, None,
-                UnitState(APP_DIR / cfg["unit_state_file"]), None, False, None, False)
+            breaker.record_success()   # it guards login and connectivity; a unit's failure is counted below
+            controlled = [d for d in devices if not names or d.name in names]
+            units, failures = [], 0
+            for d in controlled:
+                try:
+                    await with_retry(d.update, f"{d.name} update", cfg)
+                    units.append(d)
+                except Exception:
+                    failures += 1
+                    log.exception("%s: failed", d.name)
+                    continue
+                try:  # the page's room temperatures and the heat-up record; never stops the off switch
+                    record_telemetry(telemetry, now, cfg, d)
+                except Exception:
+                    log.exception("%s: could not write telemetry", d.name)
+            if read_pause_text() != text:
+                log.info("PAUSE changed during the run: the next run follows it")
+                return await heartbeat_ok(cfg)
+            phase = text
+            if pause == "now":
+                done, fails = await drive_units(units, [d.name for d in controlled], now, until, cfg, season,
+                                                args.dry_run, state, history)
+                failures += fails
+                if not done or args.dry_run:
+                    if not args.dry_run:
+                        state.save()
+                    return 1 if failures else await heartbeat_ok(cfg)
+                if read_pause_text() != text:
+                    state.save()
+                    return await heartbeat_ok(cfg)   # someone changed the off switch meanwhile: the next run follows it
+                phase = settle_text(datetime.now(tz))
+                PAUSE_FILE.write_text(phase, encoding="utf-8")
+                phase = phase.strip()
+                log.info("PAUSE: the rooms are there or the time is up, the last write follows")
+            settled = state.data.get("settled") or {}
+            if settled.get("id") != phase:
+                settled = {"id": phase, "units": []}
+            left = [d for d in units if d.name not in settled["units"]]
+            known = {n: m for n, m in settled.get("modes", {}).items() if n not in {d.name for d in units}}
+            done, fails = await settle_units(left, now, cfg, season, args.dry_run, state, history,
+                                             units, [d.name for d in controlled], known)
+            if args.dry_run:
+                return 1 if failures or fails else await heartbeat_ok(cfg)
+            settled["units"] = sorted(set(settled["units"]) | done.keys())
+            settled["modes"] = {**settled.get("modes", {}), **done}
+            mark = drive_mark(state)
+            for name, in_mode in done.items():
+                if in_mode == (season or "heat"):   # in the season's mode: nothing to return from
+                    unmark(mark, name)   # one left in another (kept, or off) returns when control is back on
+            finished = {d.name for d in controlled} <= set(settled["units"])
+            if not marked(mark):
+                state.data.pop("normal", None)
+            if finished:
+                state.data.pop("settled", None)
+                drop_written_targets(state)
+                if read_pause_text() == phase:
+                    PAUSE_FILE.write_text("", encoding="utf-8")
+                    log.info("PAUSE: units set, hands off from now on")
+            else:
+                state.data["settled"] = settled
+            state.save()
+            if failures or fails or not finished:
+                return 1
     except Exception:
-        log.exception("could not settle the units for PAUSE")
+        log.exception("could not set the units for the off switch")
+        breaker.record_failure(datetime.now(timezone.utc))
         return 1
-    if failures:
-        return 1
-    if not args.dry_run:
-        PAUSE_FILE.write_text("", encoding="utf-8")
-        log.info("PAUSE: units set to a safe temperature, hands off from now on")
-    await send_heartbeat(cfg)
+    return await heartbeat_ok(cfg)
+
+
+def forget_written_targets(cfg: dict) -> None:
+    """Hands off (an empty PAUSE): the units are people's to set, so the targets the controller wrote
+    last (unit_state last_target) no longer tell a person's change apart. Without them, Set to default
+    sets every running unit and control back on resumes the plan at once; a manual hold still holds."""
+    state = UnitState(APP_DIR / cfg["unit_state_file"])
+    if drop_written_targets(state):
+        state.save()
+
+
+def drop_written_targets(state: "UnitState") -> bool:
+    """Drop every unit's last_target (forget_written_targets); True if there was one."""
+    units = state.data.get("units", {}).values()
+    found = any("last_target" in m for m in units)
+    for m in units:
+        m.pop("last_target", None)
+    return found
+
+
+async def heartbeat_ok(cfg: dict) -> int:
+    await send_heartbeat(cfg)  # off on purpose, not dead
     return 0
 
 
@@ -3508,8 +3760,9 @@ async def switch_off_for_maintenance(args, cfg: dict, tz: ZoneInfo) -> int:
         return 1
     if args.dry_run:
         return 0
-    # "normal now" ended with maintenance: a session left behind would write to the units at the resume
+    # the off switch's drive ended with maintenance: its mark left behind would write to the units at the resume
     state.data.pop("normal", None)
+    state.data.pop("settled", None)
     state.save()
     if failures:
         return 1
@@ -3530,10 +3783,12 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
         log.info("MAINTENANCE: units off, doing nothing")
         await send_heartbeat(cfg)  # off on purpose, not dead
         return RUN_SKIPPED if args.lock_wait else 0
-    if PAUSE_FILE.exists():
-        if PAUSE_FILE.read_text(encoding="utf-8").strip() == "settle":
-            return await settle_for_pause(args, cfg, tz)
+    pause_text = read_pause_text()
+    pause, pause_until = read_pause(PAUSE_FILE, tz)
+    if pause == "hold":
         log.info("PAUSE file present, doing nothing")
+        if not args.dry_run:
+            forget_written_targets(cfg)
         await send_heartbeat(cfg)  # paused on purpose, not dead
         return RUN_SKIPPED if args.lock_wait else 0
     breaker = make_breaker(cfg)
@@ -3542,6 +3797,8 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
         log.warning("circuit breaker open until %s, skipping this run",
                     open_until.astimezone(tz).isoformat(timespec="minutes"))
         return RUN_SKIPPED if args.lock_wait else 0
+    if pause in ("settle", "now"):
+        return await off_switch(args, cfg, tz, pause, pause_until, pause_text, breaker)
 
     now = parse_now(args.now, tz)
     if not args.dry_run:
@@ -3553,9 +3810,6 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
         state = "flat" if away.active_at(now, cfg) else "ending: pre-heat or expired"
         log.info("AWAY (%s), return %s", state, away.until.astimezone(tz).isoformat(timespec="minutes") if away.until else "not set")
     season = read_season(SEASON_FILE)
-    normal = read_normal(NORMAL_FILE, tz, now, cfg)
-    if normal:
-        log.info("NORMAL until %s: going to %.1f C", normal["until"].astimezone(tz).strftime("%H:%M"), normal["temp"])
     nudge = read_nudge(NUDGE_FILE, tz, now)
     if nudge:
         log.info("NUDGE floor +%.1f, shift %+.1f C until %s", nudge.floor, nudge.shift,
@@ -3583,11 +3837,7 @@ async def run_live(args, cfg: dict, tz: ZoneInfo) -> int:
                 monthly_path(APP_DIR / cfg["history_file"], now, tz), away,
                 state, season, holiday, sun, home,
                 telemetry=monthly_path(APP_DIR / cfg["telemetry_file"], now, tz),
-                nudge=nudge, normal=normal, power_on=maintenance == "resume")
-            if state.data.pop("normal_end", None) or (normal is None and "normal" not in state.data):
-                NORMAL_FILE.unlink(missing_ok=True)  # the override is over: remove its file
-                if not args.dry_run:   # a dry run changes nothing it remembers
-                    state.save()
+                nudge=nudge, power_on=maintenance == "resume")
     except Exception:
         # Under cron stderr goes nowhere, so a login failure must reach the log file.
         log.exception("run failed")
@@ -3629,7 +3879,7 @@ def main(argv=None) -> int:
                          "'off' removes it")
     ap.add_argument("--control", nargs=2, metavar=("NAME", "VALUE"),
                     help="write or remove a control file and exit: away|holiday on|off|ISO, "
-                         "pause on|hold|off, nudge warmer|cooler|longer|reset, maintenance on|off, base <C>|default "
+                         "pause on|now|hold|off, nudge warmer|cooler|longer|reset, maintenance on|off, base <C>|default "
                          "(see also --home, --season)")
     ap.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
                     help="when another run is in progress, wait this long for it instead of "

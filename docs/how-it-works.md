@@ -145,12 +145,13 @@ hard frost. If the heat pumps are your only heating, raise `[limits] min_temp` a
 
 **A person's change wins for an hour.** When a unit's target is not what the controller left
 (someone used the remote or the MELCloud app), that unit is left alone for 60 minutes
-(`manual_hold_minutes`; another change extends it), and then the plan resumes.
+(`manual_hold_minutes`; another change extends it), and then the plan resumes. Changes made while
+[control is off](using-it.md#control-off) don't count: back on, the plan resumes at once.
 
 **What it touches.** The target temperature, when it changes by 0.5 C or more; each write also sets
 the fan back to auto. By default every run also keeps each unit on and in the season's mode, so a
 unit someone switches off comes back on at the next run; [the season](using-it.md#season-heating-or-cooling)
-says how to change that. "Normal heat now" and away while cooling also change power and mode.
+says how to change that. The off switch's "Go to … now" and away while cooling also change power and mode.
 
 ## Sun
 
