@@ -402,9 +402,10 @@ room_max = 25.5
 [units]
 # Names as printed by --list. Empty list = control every air-to-air unit.
 names = []
-# Units that share one outdoor unit (a multi-split), one list per outdoor unit. They always run in the
-# same mode: differing modes stop the controller from changing them, and `pause now` picks one mode
-# for them. Every unit not listed has its own outdoor unit. Empty = all units self-contained.
+# Units that share one outdoor unit (a multi-split), one list per outdoor unit. The controller never
+# puts them in clashing modes (heat, cool or dry, auto; off and fan clash with nothing), counts one it
+# can't read as last read, and `pause now` picks one mode for them. Every unit not listed has its own
+# outdoor unit. Empty = all units self-contained.
 outdoor_groups = []
 
 # Per-unit offset in C for heating, added after the price shift and before the limits, by unit name

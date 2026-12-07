@@ -46,8 +46,12 @@ class Unit:
 
 def drive(units, state, now=NOW, until=NOW + timedelta(hours=4), season=None, dry_run=False, names=None):
     read = [u for u in units if not u.unreadable]
-    return asyncio.run(o.drive_units(read, names or [u.name for u in units], now, until, CFG, season,
-                                     dry_run, state, None))
+    left = o.left_behind(state, [u.name for u in units])
+    done = asyncio.run(o.drive_units(read, names or [u.name for u in units], now, until, CFG, season,
+                                     dry_run, state, None, left))
+    if not dry_run:
+        o.keep_left_behind(state, left)
+    return done
 
 
 def test_a_hot_house_is_cooled_to_the_base_whatever_the_season(tmp_path):
@@ -55,7 +59,8 @@ def test_a_hot_house_is_cooled_to_the_base_whatever_the_season(tmp_path):
     state = o.UnitState(tmp_path / "s.json")
     assert drive([a, b], state, season="heat") == (False, 0)
     assert a.writes == [{"operation_mode": "cool", "target_temperature": 21.0, "fan_speed": "5"}]
-    assert state.data["normal"]["modes"] == {"Unit A": "cool", "Unit B": "cool"}
+    assert state.data["drive"]["modes"] == {"Unit A": "cool", "Unit B": "cool"}
+    assert state.data["to_return"] == ["Unit A", "Unit B"]                 # control back on returns them
 
 
 def test_in_the_cool_season_the_aim_is_the_cooling_default_held_to_the_modes_limits(tmp_path):
@@ -94,15 +99,34 @@ def test_the_mode_is_kept_so_an_overshoot_is_not_cooled_back(tmp_path):
     assert a.operation_mode == "heat"
 
 
-def test_a_group_waits_until_all_its_members_are_read(tmp_path):
-    a, b = Unit("Unit A", room=21.0), Unit("Unit B", room=25.0)
+def test_a_group_with_a_member_never_read_waits(tmp_path):
+    a, b = Unit("Unit A", room=21.5), Unit("Unit B", room=25.0)
     b.unreadable = True
     state = o.UnitState(tmp_path / "s.json")
-    assert drive([a, b], state) == (False, 0)                           # A alone is "there", but B wasn't read
-    assert a.writes == [] and state.data["normal"]["modes"] == {}
+    assert drive([a, b], state) == (False, 0)                           # A alone says cool, but B may heat
+    assert a.writes == [] and state.data["drive"]["modes"] == {"Unit A": "cool", "Unit B": "cool"}
     b.unreadable = False
     drive([a, b], state, now=NOW + timedelta(minutes=15))
-    assert a.operation_mode == b.operation_mode == "cool"               # mean 23: one mode for both
+    assert a.operation_mode == b.operation_mode == "cool"               # the mode chosen first is kept
+
+
+def test_a_member_that_cant_be_read_counts_as_last_seen_and_not_for_the_end(tmp_path):
+    a, b = Unit("Unit A", room=23.0), Unit("Unit B", room=25.0, mode="cool", power=False)
+    state = o.UnitState(tmp_path / "s.json")
+    o.remember_seen(state, b, NOW)                                      # B: off, blocks nothing
+    b.unreadable = True
+    assert drive([a, b], state) == (False, 0)
+    assert a.operation_mode == "cool"
+    a.room_temperature = 21.0                                           # A there; B's room unknown: done
+    assert drive([a, b], state, now=NOW + timedelta(minutes=15)) == (True, 0)
+
+
+def test_a_member_last_seen_heating_blocks_the_drive_to_cool(tmp_path):
+    a, b = Unit("Unit A", room=24.0), Unit("Unit B", room=24.0, mode="heat")
+    state = o.UnitState(tmp_path / "s.json")
+    o.remember_seen(state, b, NOW)
+    b.unreadable = True
+    assert drive([a, b], state) == (False, 0) and a.writes == []
 
 
 def test_done_at_the_time_limit_whatever_the_rooms(tmp_path):
@@ -133,7 +157,7 @@ def test_a_dry_run_writes_and_remembers_nothing(tmp_path):
     a = Unit("a", room=25.0)
     state = o.UnitState(tmp_path / "s.json")
     drive([a], state, dry_run=True)
-    assert a.writes == [] and "normal" not in state.data
+    assert a.writes == [] and state.data == {}
 
 
 # ---- the file and the commands ---------------------------------------------------------------
@@ -223,19 +247,20 @@ def test_go_now_then_the_default_in_the_seasons_mode_then_hands_off(monkeypatch)
     assert o.read_pause(o.PAUSE_FILE, TZ)[0] == "now" and a.operation_mode == "cool" and a.fan_speed == "5"
     a.room_temperature = b.room_temperature = 21.0
     assert live_run(monkeypatch, [a, b]) == 0
-    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and "normal" not in saved()
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and "to_return" not in saved()
     assert (a.operation_mode, a.target_temperature, a.fan_speed) == ("heat", 21.0, "auto")
     a.writes.clear(); b.writes.clear()
     assert live_run(monkeypatch, [a, b]) == 0
     assert a.writes == b.writes == []                                   # hands off from now on
 
 
-def test_set_to_default_sets_the_seasons_mode_and_an_auto_fan_and_leaves_off_units_off(monkeypatch):
+def test_set_to_default_sets_the_seasons_mode_and_an_auto_fan_on_units_on_and_off(monkeypatch):
     o.set_control("pause", "on", TZ, CFG)
-    a, off = Unit("a", "cool", 24.0, fan="4"), Unit("b", power=False)
+    a, off = Unit("a", "cool", 24.0, fan="4"), Unit("b", "cool", 24.0, power=False, fan="4")
     assert live_run(monkeypatch, [a, off]) == 0
     assert a.writes == [{"operation_mode": "heat", "target_temperature": 21.0, "fan_speed": "auto"}]
-    assert off.writes == [] and o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+    assert off.writes == a.writes and not off.power                     # set, but left off
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
 
 
 def test_in_the_cool_season_set_to_default_is_the_cooling_default(monkeypatch):
@@ -291,7 +316,7 @@ def test_control_back_on_while_going_there_returns_to_the_plan(monkeypatch):
     o.PAUSE_FILE.unlink()
     assert live_run(monkeypatch, [a, b]) == 0
     assert (a.operation_mode, a.target_temperature, a.fan_speed) == ("heat", 21.0, "auto")   # config.toml's flat plan
-    assert "normal" not in saved()
+    assert "to_return" not in saved()
 
 
 def test_control_back_on_with_a_unit_unread_returns_the_others_and_keeps_the_mark(monkeypatch):
@@ -301,14 +326,14 @@ def test_control_back_on_with_a_unit_unread_returns_the_others_and_keeps_the_mar
     o.PAUSE_FILE.unlink()
     b.unreadable = True
     live_run(monkeypatch, [a, b])
-    assert a.operation_mode == "heat" and list(saved()["normal"]["modes"]) == ["b"]   # a returned, once
+    assert a.operation_mode == "heat" and saved()["to_return"] == ["b"]   # a returned, once
     a.target_temperature = 24.0                                         # someone's change on a ...
     a.writes.clear()
     live_run(monkeypatch, [a, b])
     assert a.writes == []                                               # ... is held as usual, not returned again
     b.unreadable = False
     live_run(monkeypatch, [a, b])
-    assert b.operation_mode == "heat" and "normal" not in saved()
+    assert b.operation_mode == "heat" and "to_return" not in saved()
 
 
 def test_a_drive_an_older_version_left_ends_with_the_plan(monkeypatch):
@@ -318,7 +343,7 @@ def test_a_drive_an_older_version_left_ends_with_the_plan(monkeypatch):
     s.save()
     a = Unit("a", "cool", 21.0, room=24.0)
     live_run(monkeypatch, [a])
-    assert a.operation_mode == "heat" and "normal" not in saved() and "normal_end" not in saved()
+    assert a.operation_mode == "heat" and "normal" not in saved() and "to_return" not in saved()
 
 
 def test_a_change_of_the_off_switch_during_the_run_is_not_overwritten(monkeypatch):
@@ -343,7 +368,7 @@ def test_a_dry_run_moves_no_phase(monkeypatch):
     go_now()
     a = Unit("a", room=21.0)
     assert live_run(monkeypatch, [a], dry_run=True) == 0
-    assert o.read_pause(o.PAUSE_FILE, TZ)[0] == "now" and a.writes == [] and "normal" not in saved()
+    assert o.read_pause(o.PAUSE_FILE, TZ)[0] == "now" and a.writes == [] and "to_return" not in saved()
 
 
 def test_set_to_default_writes_each_unit_once_while_another_cant_be_read(monkeypatch):
@@ -478,15 +503,12 @@ def test_an_outdoor_unit_with_a_member_unread_keeps_its_mode(monkeypatch):
     a.room_temperature, b.unreadable = 21.0, True
     o.PAUSE_FILE.write_text(f"now {(datetime.now(TZ) - timedelta(minutes=1)).isoformat()}\n")   # time's up
     assert off_switch_run([a, b], monkeypatch, "now", datetime.now(TZ) - timedelta(minutes=1)) == 1
-    assert (a.operation_mode, a.target_temperature, a.fan_speed) == ("cool", 21.0, "auto")   # not heat beside cool
+    assert (a.operation_mode, a.target_temperature, a.fan_speed) == ("cool", CFG["cool"]["temp"], "auto")   # not heat beside cool: cooling's default
     assert o.read_pause(o.PAUSE_FILE, TZ)[0] == "settle"
     b.unreadable = False
-    assert off_switch_run([a, b], monkeypatch) == 0
-    assert (b.operation_mode, b.fan_speed) == ("cool", "auto") and o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
-    o.PAUSE_FILE.unlink()                                               # control back on: the group returns
-    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
-    asyncio.run(o.apply_to_units([a, b], NOW, None, CFG, False, unit_state=state, season="heat"))
-    assert a.operation_mode == b.operation_mode == "heat" and "normal" not in state.data
+    assert off_switch_run([a, b], monkeypatch) == 0                    # B read: the group goes to heat together
+    assert (a.operation_mode, b.operation_mode, b.fan_speed) == ("heat", "heat", "auto")
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and "to_return" not in saved()
 
 
 def test_a_second_go_now_still_returns_a_unit_the_first_drive_left(monkeypatch):
@@ -502,7 +524,7 @@ def test_a_second_go_now_still_returns_a_unit_the_first_drive_left(monkeypatch):
     live_run(monkeypatch, [a, b])
     b.unreadable = False
     live_run(monkeypatch, [a, b])
-    assert b.fan_speed == "auto" and "normal" not in saved()
+    assert b.fan_speed == "auto" and "to_return" not in saved()
 
 
 def test_a_unit_already_set_does_not_hold_its_partner_back(monkeypatch):
@@ -565,7 +587,7 @@ def test_set_to_default_keeps_one_mode_on_an_outdoor_unit(monkeypatch):
     a = Unit("Unit A", "cool", 25.0, fan="3")                           # put to 25 by hand: left as it is
     b = Unit("Unit B", "cool", 23.0, fan="4")
     assert off_switch_run([a, b], monkeypatch) == 0
-    assert a.writes == [] and (b.operation_mode, b.target_temperature, b.fan_speed) == ("cool", 21.0, "auto")
+    assert a.writes == [] and (b.operation_mode, b.target_temperature, b.fan_speed) == ("cool", CFG["cool"]["temp"], "auto")
 
 
 def test_control_back_on_waits_for_the_whole_outdoor_unit(monkeypatch):
@@ -583,7 +605,7 @@ def test_control_back_on_waits_for_the_whole_outdoor_unit(monkeypatch):
     assert a.writes == []                                               # kept, not written every run
     b.unreadable = False
     asyncio.run(o.apply_to_units([a, b], NOW, None, CFG, False, unit_state=state, season="heat"))
-    assert a.operation_mode == b.operation_mode == "heat" and "normal" not in state.data
+    assert a.operation_mode == b.operation_mode == "heat" and "to_return" not in state.data
 
 
 def test_a_unit_left_in_the_other_mode_still_holds_its_partner_when_it_can_t_be_read(monkeypatch):
@@ -591,7 +613,7 @@ def test_a_unit_left_in_the_other_mode_still_holds_its_partner_when_it_can_t_be_
     s.unit("Unit A")["last_target"] = 23.0
     s.save()
     o.set_control("pause", "on", TZ, CFG)
-    a, b = Unit("Unit A", "cool", 25.0), Unit("Unit B", "cool", 23.0)    # a changed by hand: left in cool
+    a, b = Unit("Unit A", "cool", 25.0), Unit("Unit B", "cool", 23.0, fan="4")   # a changed by hand: left in cool
     real_set = b.set
 
     async def boom(props):
@@ -623,14 +645,213 @@ def test_set_to_default_then_control_on_resumes_the_plan_at_once(monkeypatch):
     assert a.target_temperature == 21.0
 
 
-def test_a_driven_unit_switched_off_meanwhile_returns_when_control_is_back_on(monkeypatch):
+def test_a_driven_unit_switched_off_meanwhile_gets_the_last_write_and_stays_off(monkeypatch):
     go_now()
     a, b = Unit("a", room=25.0), Unit("b", room=25.0)
     live_run(monkeypatch, [a, b])                                       # both cooling at full fan
     a.power = False                                                     # too loud: off at the remote
     a.room_temperature = b.room_temperature = 21.0
     live_run(monkeypatch, [a, b])
-    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and list(saved()["normal"]["modes"]) == ["a"]
-    o.PAUSE_FILE.unlink()
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and "to_return" not in saved()
+    assert (a.power, a.operation_mode, a.fan_speed) == (False, "heat", "auto")
+
+
+def test_a_drive_the_running_version_left_is_returned_by_control_on(monkeypatch):
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["normal"] = {"id": "x", "modes": {"a": "cool", "b": "cool"}, "temp": 21.0}   # as b449ccb writes it
+    s.save()
+    a, b = Unit("a", "cool", fan="5"), Unit("b", "cool", fan="5")
     live_run(monkeypatch, [a, b])
-    assert (a.operation_mode, a.fan_speed) == ("heat", "auto") and "normal" not in saved()
+    assert all((u.operation_mode, u.fan_speed) == ("heat", "auto") for u in (a, b))
+    assert "normal" not in saved() and "to_return" not in saved()
+
+
+def test_go_now_takes_over_a_unit_away_switched_off(monkeypatch):
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.unit("a")["off_by_us"] = True
+    s.save()
+    go_now()
+    a = Unit("a", "cool", room=19.0, power=False)
+    live_run(monkeypatch, [a])
+    assert a.power and "off_by_us" not in saved()["units"]["a"]
+
+
+def test_an_off_unit_beside_a_held_unit_in_the_other_mode_keeps_its_mode(monkeypatch):
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.unit("Unit A")["last_target"] = 23.0
+    s.save()
+    o.set_control("pause", "on", TZ, CFG)
+    a = Unit("Unit A", "cool", 25.0)                                    # changed by hand: left in cool
+    b = Unit("Unit B", "cool", 23.0, power=False, fan="4")
+    assert off_switch_run([a, b], monkeypatch) == 0                    # the test house: one outdoor unit
+    assert (b.power, b.operation_mode, b.fan_speed) == (False, "cool", "auto")   # not set to heat beside cool
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None) and saved()["to_return"] == ["Unit B"]
+
+
+# ---- review findings 7.12.: sequences across runs ---------------------------------------------
+
+def test_control_on_after_a_blocked_last_write_returns_the_group_together(monkeypatch):
+    o.set_season("cool")
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.unit("Unit B")["last_target"] = 22.0
+    s.save()
+    o.set_control("pause", "on", TZ, CFG)
+    a, b = Unit("Unit A", "heat", 21.0), Unit("Unit B", "heat", 20.0)   # B turned down by hand: left in heat
+    off_switch_run([a, b], monkeypatch)
+    assert a.operation_mode == "heat" and saved()["to_return"] == ["Unit A"]   # not cool beside heat
+    o.PAUSE_FILE.unlink()                                               # control on: the season moves both
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    asyncio.run(o.apply_to_units([a, b], NOW, None, CFG, False, unit_state=state, season="cool"))
+    assert a.operation_mode == b.operation_mode == "cool" and "to_return" not in state.data
+
+
+def test_a_hand_change_on_a_unit_waiting_for_its_partner_is_kept(monkeypatch):
+    o.set_season("cool")
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    o.remember_seen(s, Unit("Unit B", "heat"), NOW)                     # B last seen heating
+    s.save()
+    o.set_control("pause", "on", TZ, CFG)
+    a, b = Unit("Unit A", "heat", 20.0, fan="3"), Unit("Unit B", "heat")
+    b.unreadable = True
+    off_switch_run([a, b], monkeypatch)                                 # A kept in heat, waits for B
+    a.writes.clear()
+    a.target_temperature = 25.0                                         # someone's change meanwhile
+    off_switch_run([a, b], monkeypatch)
+    assert a.writes == [] and a.target_temperature == 25.0
+
+
+def test_a_unit_returning_but_held_back_keeps_a_hand_change_and_loses_the_full_fan(monkeypatch):
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["to_return"] = ["Unit B"]
+    s.unit("Unit B")["last_target"] = 21.0
+    s.save()
+    cfg = {**CFG, "units": {**CFG["units"], "names": ["Unit B"]}}       # A isn't controlled, and cools
+    a, b = Unit("Unit A", "cool", 23.0), Unit("Unit B", "cool", 25.0, fan="5")   # B set to 25 by hand
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    asyncio.run(o.apply_to_units([a, b], NOW, None, cfg, False, unit_state=state, season="heat"))
+    assert (b.operation_mode, b.target_temperature, b.fan_speed) == ("cool", 25.0, "auto")
+    assert state.data["to_return"] == ["Unit B"]
+
+
+def test_a_group_member_melcloud_no_longer_lists_doesnt_hold_back_the_return(monkeypatch):
+    cfg = {**CFG, "units": {**CFG["units"], "outdoor_groups": [["Unit A", "Unit B", "Gone"]]}}
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["to_return"] = ["Unit A"]
+    s.save()
+    a, b = Unit("Unit A", "cool"), Unit("Unit B", "heat")
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    asyncio.run(o.apply_to_units([a, b], NOW, None, cfg, False, unit_state=state, season="heat"))
+    assert a.operation_mode == "heat" and "to_return" not in state.data
+
+
+def test_go_now_then_maintenance_then_resume_while_hands_off_ends_the_full_fan(monkeypatch):
+    go_now()
+    a = Unit("a", room=25.0)
+    live_run(monkeypatch, [a])                                          # cooling at full fan
+    o.set_maintenance("on")
+    live_run(monkeypatch, [a])                                          # off
+    o.set_maintenance("off")
+    o.set_control("pause", "hold", TZ, CFG)
+    live_run(monkeypatch, [a])
+    assert (a.power, a.fan_speed) == (True, "auto") and not o.MAINTENANCE_FILE.exists()
+    o.PAUSE_FILE.unlink()                                               # control on: back to the season
+    live_run(monkeypatch, [a])
+    assert a.operation_mode == "heat" and "to_return" not in saved()
+
+
+# ---- re-check findings 7.12. ------------------------------------------------------------------
+
+def test_maintenance_resume_while_away_cools_leaves_a_returning_unit_off(monkeypatch):
+    """Go now left Unit A heating at full fan in the cooling season (to_return); maintenance switches it
+    off; away while cooling is set; the resume must not switch it on (apply_to_units' docstring: power_on
+    switches on every unit that is off, except while that away is active)."""
+    o.set_season("cool")
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["to_return"] = ["Unit A"]
+    s.save()
+    a = Unit("Unit A", "heat", 21.0, fan="5")
+
+    async def login(session):
+        return [a]
+    monkeypatch.setattr(o, "melcloud_devices", login)
+    o.MAINTENANCE_FILE.write_text("switch-off\n")
+    assert asyncio.run(o.switch_off_for_maintenance(argparse.Namespace(now=None, dry_run=False), CFG, TZ)) == 0
+    assert not a.power
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    asyncio.run(o.apply_to_units([a], NOW, None, CFG, False, 25.0, None, o.Away(until=None), state, "cool",
+                                 power_on=True))
+    assert not a.power, a.writes
+
+
+def test_a_unit_left_marked_from_an_earlier_episode_keeps_a_hand_change_at_set_to_default(monkeypatch):
+    """Claim 3: only units the drive wrote (and that haven't had the last write) skip the hand-change
+    check. Unit B is marked from an earlier episode (held back at control on, then run by the plan,
+    last_target 21); someone sets it to 25; Set to default must keep it, as for any other unit."""
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["to_return"] = ["Unit B"]
+    s.unit("Unit B")["last_target"] = 21.0
+    s.unit("Unit A")["last_target"] = 21.0
+    s.save()
+    o.set_control("pause", "on", TZ, CFG)
+    a, b = Unit("Unit A", "heat", 21.0), Unit("Unit B", "heat", 25.0)
+    off_switch_run([a, b], monkeypatch)
+    assert b.target_temperature == 25.0, b.writes
+
+
+def test_go_now_then_a_waiting_unit_keeps_a_hand_change(monkeypatch):
+    """Claim 3 on the Go now path: the transition run writes 'written', the next settle run respects it."""
+    o.set_season("cool")
+    until = datetime.now(TZ) + timedelta(hours=2)
+    o.PAUSE_FILE.write_text(f"now {until.isoformat()}\n")
+    a, b = Unit("Unit A", room=18.0), Unit("Unit B", room=18.0)
+    off_switch_run([a, b], monkeypatch, "now", until)
+    assert a.operation_mode == "heat" and a.fan_speed == "5"
+    b.unreadable = True
+    past = datetime.now(TZ) - timedelta(minutes=1)
+    o.PAUSE_FILE.write_text(f"now {past.isoformat()}\n")
+    assert off_switch_run([a, b], monkeypatch, "now", past) == 1
+    assert a.operation_mode == "heat" and a.fan_speed == "auto"        # kept beside B's last-seen heat
+    a.writes.clear()
+    a.target_temperature = 25.0 if a.target_temperature != 25.0 else 24.0
+    want = a.target_temperature
+    off_switch_run([a, b], monkeypatch)
+    assert a.writes == [] and a.target_temperature == want
+
+
+def test_held_back_return_then_the_blocker_moves_returns_in_one_run(monkeypatch):
+    """Claim 2: held back, run by the plan in its mode, then returned once the partner moves."""
+    s = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    s.data["to_return"] = ["Unit B"]
+    s.save()
+    cfg = {**CFG, "units": {**CFG["units"], "names": ["Unit B"]}}
+    a, b = Unit("Unit A", "cool", 23.0), Unit("Unit B", "cool", 25.0, fan="5")
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    assert asyncio.run(o.apply_to_units([a, b], NOW, None, cfg, False, unit_state=state, season="heat")) == 0
+    assert b.operation_mode == "cool" and b.fan_speed == "auto" and saved()["to_return"] == ["Unit B"]
+    a.operation_mode = "heat"
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    assert asyncio.run(o.apply_to_units([a, b], NOW, None, cfg, False, unit_state=state, season="heat")) == 0
+    assert b.operation_mode == "heat" and "to_return" not in saved()
+
+
+def test_go_now_ends_at_once_when_a_unit_it_read_holds_every_group_back(monkeypatch):
+    cfg_names = {**CFG, "units": {**CFG["units"], "names": ["Unit A"]}}   # B isn't controlled, and heats
+    until = datetime.now(TZ) + timedelta(hours=2)
+    a, b = Unit("Unit A", room=25.0), Unit("Unit B", "heat", room=25.0)
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    done = asyncio.run(o.drive_units([a], ["Unit A"], NOW, until, cfg_names, "heat", False, state, None, set(),
+                                     {"Unit A": a, "Unit B": b}, {"Unit A", "Unit B"}))
+    assert done == (True, 0) and a.writes == []                         # cool can't be had: Set to default's turn
+
+
+def test_go_now_waits_while_a_member_never_read_holds_the_group_back(monkeypatch):
+    cfg_names = {**CFG, "units": {**CFG["units"], "names": ["Unit A"]}}
+    until = datetime.now(TZ) + timedelta(hours=2)
+    a = Unit("Unit A", room=15.0)
+    state = o.UnitState(o.APP_DIR / CFG["unit_state_file"])
+    done = asyncio.run(o.drive_units([a], ["Unit A"], NOW, until, cfg_names, "heat", False, state, None, set(),
+                                     {"Unit A": a}, {"Unit A", "Unit B"}))
+    assert done == (False, 0)
+    none = asyncio.run(o.drive_units([], ["Unit A"], NOW, until, cfg_names, "heat", False, state, None, set(),
+                                     {}, {"Unit A", "Unit B"}))
+    assert none == (False, 0)

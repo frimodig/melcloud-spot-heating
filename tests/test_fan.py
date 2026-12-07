@@ -64,8 +64,11 @@ def test_a_season_switch_resets_the_fan_in_the_same_write():
 
 
 def drive(units, state, now=NOW):
-    return asyncio.run(o.drive_units(units, [u.name for u in units], now, NOW + timedelta(hours=4), CFG,
-                                     "heat", False, state, None))
+    left = o.left_behind(state, [u.name for u in units])
+    done = asyncio.run(o.drive_units(units, [u.name for u in units], now, NOW + timedelta(hours=4), CFG,
+                                     "heat", False, state, None, left))
+    o.keep_left_behind(state, left)
+    return done
 
 
 def test_going_to_the_default_now_runs_the_fans_at_the_top_speed_and_ends_with_auto(tmp_path):
@@ -78,7 +81,9 @@ def test_going_to_the_default_now_runs_the_fans_at_the_top_speed_and_ends_with_a
     assert a.writes == []                                                # nothing to change while it runs
     a.room_temperature = b.room_temperature = 22.0
     assert drive([a, b], state, now=NOW + timedelta(minutes=30)) == (True, 0)
-    asyncio.run(o.settle_units([a, b], NOW, CFG, "heat", False, state, None))   # the last write
+    left = o.left_behind(state, ["a", "b"])
+    asyncio.run(o.settle_units([a, b], {"a": a, "b": b}, NOW, CFG, "heat", False, state, None, left))   # the last write
+    assert left == set()                                                 # nothing left to return
     assert a.writes[-1]["fan_speed"] == "auto" and a.writes[-1]["operation_mode"] == "heat"
     assert a.fan_speed == b.fan_speed == "auto"
 

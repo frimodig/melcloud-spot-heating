@@ -243,3 +243,153 @@ def test_the_status_says_whether_maintenance_holds(tmp_path, content, on, switch
     s = web.build_status(CFG, TUE_19, tmp_path)
     assert s["maintenance"] == {"on": on, "switching": switching} and s["mode"] == mode
     json.dumps(s)
+
+
+# ---- maintenance ending while control is off ------------------------------------------------
+
+def test_resume_with_set_to_default_switches_the_units_on_at_the_default(units):
+    o.MAINTENANCE_FILE.write_text("resume\n")
+    o.set_control("pause", "on", TZ, CFG)
+    units += [Unit("Unit A", power=False, mode="cool"), Unit("Unit B", power=False, mode="cool")]
+    assert live() == 0
+    temp = o.off_switch_temp(CFG, None)
+    assert all((u.power, u.operation_mode, u.target_temperature) == (True, "heat", temp) for u in units)
+    assert not o.MAINTENANCE_FILE.exists() and o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+
+
+def test_resume_while_hands_off_switches_the_units_on_as_they_were(units):
+    units += [Unit("Unit A", target=19.0), Unit("Unit B", target=23.0), Unit("Unit C", power=False)]
+    o.set_maintenance("on")
+    live()                                                              # A and B off; C was off already
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")
+    for u in units:
+        u.writes.clear()
+    assert live() == 0
+    assert [u.writes for u in units] == [[{"power": True}], [{"power": True}], []]
+    assert not o.MAINTENANCE_FILE.exists() and o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+
+
+def test_resume_while_hands_off_leaves_a_clash_people_made_off_and_ends(units):
+    units += [Unit("Unit A", mode="heat"), Unit("Unit B", mode="cool")]   # heating and cooling by hand
+    o.set_maintenance("on")
+    live()
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")
+    for u in units:
+        u.writes.clear()
+    assert live() == 0
+    assert [u.writes for u in units] == [[], []] and not o.MAINTENANCE_FILE.exists()
+
+
+def test_resume_while_hands_off_doesnt_let_a_unit_off_before_hold_back_its_partner(units):
+    units += [Unit("Unit A", mode="heat"), Unit("Unit B", power=False, mode="cool")]   # B off since summer
+    o.set_maintenance("on")
+    live()
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")
+    assert live() == 0
+    assert (units[0].power, units[1].power) == (True, False) and not o.MAINTENANCE_FILE.exists()
+
+
+def test_resume_with_go_now_drives_the_units_on(units):
+    o.MAINTENANCE_FILE.write_text("resume\n")
+    o.set_control("pause", "now", TZ, CFG)
+    temp = o.off_switch_temp(CFG, None)
+    units += [Unit("Unit A", power=False, room=temp - 3), Unit("Unit B", power=False, room=temp - 3)]
+    live()
+    assert all(u.power and u.operation_mode == "heat" for u in units)
+    for u in units:
+        u.room_temperature = temp
+    assert live() == 0
+    assert not o.MAINTENANCE_FILE.exists() and o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+
+
+def test_the_switch_off_remembers_how_each_unit_was(units):
+    o.set_maintenance("on")
+    units += [Unit("Unit A", mode="cool")]
+    live()
+    seen = o.UnitState(o.APP_DIR / CFG["unit_state_file"]).unit("Unit A")["seen"]
+    assert (seen["power"], seen["mode"]) == (False, "cool")
+
+
+# ---- review findings 7.12.: maintenance sequences ----------------------------------------
+
+class Flaky(Unit):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.unreadable = False
+
+    async def update(self):
+        if self.unreadable:
+            raise OSError("MELCloud down")
+
+
+def test_a_unit_off_before_the_next_maintenance_stays_off_at_its_resume(units):
+    units += [Unit("Unit A"), Unit("Unit B")]
+    o.set_maintenance("on")
+    live()                                              # maintenance 1: both off, listed
+    o.set_maintenance("off")
+    live()                                              # control on: the plan run switches both back on
+    assert units[0].power and units[1].power and not o.MAINTENANCE_FILE.exists()
+    units[0].power = False                              # a person switches A off afterwards
+    o.set_maintenance("on")
+    live()                                              # maintenance 2: A already off, B switched off
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")                         # control off, hands off
+    for u in units:
+        u.writes.clear()
+    assert live() == 0
+    assert units[0].writes == [] and units[0].power is False   # A was off before maintenance 2
+
+
+def test_a_unit_held_back_by_a_clash_is_switched_on_once_the_clash_is_gone(units):
+    units += [Unit("Unit A", mode="heat"), Unit("Unit B", power=False, mode="cool"), Flaky("Unit C")]
+    o.set_maintenance("on")
+    live()                                              # A and C off, listed; B was off already
+    units[1].power = True                               # a person runs B in cool during maintenance
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")
+    units[2].unreadable = True
+    live()                                              # A held back by B; C unread: maintenance goes on
+    assert o.read_maintenance(o.MAINTENANCE_FILE) == "resume"
+    units[1].power = False                              # B is switched off: nothing holds A back now
+    units[2].unreadable = False
+    live()
+    assert units[0].power is True, "A was switched off by the maintenance and nothing blocks it"
+
+
+def test_a_maintenance_an_older_version_began_switches_every_unit_back_on(units):
+    o.MAINTENANCE_FILE.write_text("resume\n")           # switched off by the code at 4947c0d: no flags
+    o.PAUSE_FILE.write_text("")
+    units += [Unit("Unit A", power=False), Unit("Unit B", power=False)]
+    assert live() == 0
+    assert units[0].power and units[1].power
+
+
+def test_units_all_off_before_maintenance_stay_off_at_a_held_resume(units):
+    units += [Unit("Unit A", power=False), Unit("Unit B", power=False)]
+    o.set_maintenance("on")
+    assert live() == 0                                  # switches nothing off: both were off already
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")                         # control off, hands off
+    assert live() == 0
+    assert units[0].writes == units[1].writes == []
+
+
+def test_a_list_left_by_a_maintenance_removed_by_hand_doesnt_reach_the_next(units):
+    units += [Unit("Unit A"), Unit("Unit B")]
+    o.set_maintenance("on")
+    live()                                              # A and B off, listed
+    o.PAUSE_FILE.write_text("")                         # control off
+    o.MAINTENANCE_FILE.unlink()                         # maintenance removed by hand
+    live()                                              # hands off
+    units[0].power = True                               # a person switches A on; B stays off
+    o.set_maintenance("on")
+    live()                                              # A switched off; B was off already
+    o.set_maintenance("off")
+    o.PAUSE_FILE.write_text("")
+    for u in units:
+        u.writes.clear()
+    assert live() == 0
+    assert units[1].writes == [] and units[1].power is False

@@ -51,12 +51,16 @@ some in `[units] names` to control only those.
 
 One unit, several self-contained units, a multi-split (several indoor units on one outdoor unit) and
 a mix all work: list each multi-split's units in `outdoor_groups`, and every unit not listed is taken
-to have its own outdoor unit. Units on one outdoor unit cannot heat and cool at once. By default every run
-puts the units in the season's mode, so a group found in different modes is fixed at the next run.
-If that switch fails, the group is left alone, a `mode-mismatch` is logged and the run counts as
-failed, so the heartbeat stops until it is fixed. With `[control] season_enforce = "on_change"` a
-group someone put in different modes is also left alone and logged, but the run doesn't count as
-failed. Other units carry on. The season
+to have its own outdoor unit. Units on one outdoor unit cannot heat and cool at once: heat, cool and
+auto (`heat_cool`) clash with each other, dry counts as cool (it runs the cooling cycle), and a unit
+that is off or in fan clashes with nothing. The controller never makes a mode change that would clash. A unit it can't read counts as it
+was when last read, and one it has never read holds back every mode change of its group, so after a
+fresh start a group waits until all of it has been read once. A change held back is logged as
+`mode-blocked` and tried again at the next run. By default every run puts the units in the season's
+mode, so a group found in different modes is fixed at the next run. If that switch fails, the group
+is left alone, a `mode-mismatch` is logged and the run counts as failed, so the heartbeat stops until
+it is fixed. With `[control] season_enforce = "on_change"` a group someone put in different modes is
+also left alone and logged, but the run doesn't count as failed. Other units carry on. The season
 (heat or cool) is one setting for the whole house.
 
 Per unit, `[units.offsets]` and `[units.cool_offsets]` move a unit's target, and

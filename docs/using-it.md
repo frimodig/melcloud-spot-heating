@@ -141,10 +141,11 @@ The page's Control button asks how to leave the units. Both choices go to the se
 in the heating season the [base temperature](#base-temperature) (the one set in the cog; 21 C in
 the examples below), in the cooling season `[cool] temp` (23 C). The buttons show it.
 
-- **Set to default (21 C)** (`--control pause on`): every unit that is on, in heat or cool, gets 21 C
-  in the season's mode with an auto fan, then the controller leaves them alone. Units that are off
-  stay off, and so does a unit someone changed by hand since the controller last wrote to it, or
-  one on a manual hold (`manual_hold_minutes`). A unit the drive below put in its mode gets the
+- **Set to default (21 C)** (`--control pause on`): every unit gets 21 C in the season's mode with an
+  auto fan, then the controller leaves them alone. A unit that is off gets the setting too and stays
+  off, so it starts that way when someone switches it on. Left as they are: a unit someone changed
+  by hand since the controller last wrote to it, one on a manual hold (`manual_hold_minutes`), and
+  one in a mode outside `[control] allowed_modes`. A unit the drive below put in its mode gets the
   write anyway. Hands off forgets what the controller wrote, so after Control off every running
   unit gets it.
 - **Go to 21 C now** (`--control pause now`) is for a house gone too hot or too cold. Every unit goes
@@ -154,9 +155,9 @@ the examples below), in the cooling season `[cool] temp` (23 C). The buttons sho
   goes by its own room. The target stays within that mode's limits. The mode stays until
   the end, so a room that overshoots is not turned back. When every room it can read has reached
   21 C, or after 4 hours (`[normal] timeout_hours`), it does what Set to default does; the units it
-  switched on stay on. A unit it left in another mode (one someone switched off meanwhile, or one
-  on an outdoor unit that keeps its mode, below) returns to the season's mode when control is back
-  on. The button reads "going to 21 °C" until then.
+  switched on stay on. A unit it left in another mode (one on an outdoor unit that keeps its mode,
+  below) returns to the season's mode when control is back on. The button reads "going to 21 °C"
+  until then.
 - `--control pause hold`, or an empty PAUSE file, leaves the units alone without any write. While
   going to 21 C, `--control pause hold` acts as Set to default, and while that last write is still
   due it changes nothing, so no unit is left in the other mode at full fan.
@@ -172,10 +173,12 @@ phase open (every run then fails, which the heartbeat reports); `--control pause
 out of `[units] names`, ends it. Likewise when control comes back on: each unit returns to the plan
 once, including one an earlier Go now left behind.
 
-Units on one outdoor unit never heat and cool at once. When one of them can't be read, or one that
-is not switched runs in the other mode, the rest keep their mode and get only the temperature (the
-plan's, when control comes back on) and an auto fan; with control back on they return to the
-season's mode together once all of them can be read. While the [circuit
+Units on one outdoor unit never heat and cool at once ([outdoor groups](configuration.md#units)).
+When a mode change would clash with another unit on the same outdoor unit, the unit keeps its mode
+and gets the default for that mode (the plan's target, when control comes back on) with an auto fan.
+If the unit in the way is itself still due, because it couldn't be read or its write failed, both
+get the last write together once it can be; if a person put it there, the last write is done and the
+kept unit returns to the season's mode when control is back on. While the [circuit
 breaker](operations.md#when-something-fails) is open, the off switch waits like every other run.
 
 While paused nothing is written, a person's change on a unit stays, and the heartbeat still pings. To
@@ -220,7 +223,11 @@ For servicing the units, cleaning the filters and the like: every unit off until
 - **Resume:** that button, or `--control maintenance off`. The next run switches every unit that is
   off back on, in the season's mode at the planned target, whatever `[control] season_enforce` says
   (except while away is cooling, which keeps the units off anyway); then maintenance is over. A
-  failed switch-on is retried at the next run.
+  failed switch-on is retried at the next run. If control is off (Control) when you resume, the
+  units come back on the way it says: Set to default puts them on at the default, hands off switches
+  the ones the maintenance switched off back on as they were (a unit that was off before stays off),
+  and Go now drives them. A unit that would clash with another on its outdoor
+  unit stays off, and the log says so.
 
 The file says where it is: `switch-off`, `off` or `resume`. Anything else counts as `off`, so a typo
 leaves the units as they are.

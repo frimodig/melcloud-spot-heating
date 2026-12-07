@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 from datetime import datetime
 from pathlib import Path
@@ -193,11 +194,23 @@ def test_mismatched_modes_on_one_outdoor_unit_block_its_changes(tmp_path):
     assert {r["action"] for r in history_rows(hist)} == {"mode-mismatch"}
 
 
-def test_any_difference_in_running_modes_blocks(tmp_path):
-    for other in ("heat_cool", "fan_only", "dry"):
-        heat, u = FakeUnit("a", 25.0), FakeUnit("b", 25.0, mode=other)
-        assert run([heat, u], SPLIT) >= 1
-        assert heat.writes == u.writes == []
+def test_heat_beside_auto_blocks(tmp_path):
+    heat, u = FakeUnit("a", 25.0), FakeUnit("b", 25.0, mode="heat_cool")
+    assert run([heat, u], SPLIT) >= 1
+    assert heat.writes == u.writes == []
+
+
+def test_fan_beside_heat_clashes_with_nothing():
+    heat, u = FakeUnit("a", 25.0), FakeUnit("b", 25.0, mode="fan_only")
+    assert run([heat, u], SPLIT) == 0
+    assert heat.writes == [{"target_temperature": 19.0}] and u.writes == []
+
+
+def test_dry_beside_heat_blocks_and_beside_cool_doesnt():
+    heat, dry = FakeUnit("a", 25.0), FakeUnit("b", 25.0, mode="dry")
+    assert run([heat, dry], SPLIT) >= 1 and heat.writes == []
+    cool, dry = FakeUnit("a", 25.0, mode="cool"), FakeUnit("b", 25.0, mode="dry")
+    assert run([cool, dry], SPLIT) == 0
 
 
 def test_a_unit_that_is_off_does_not_count_as_a_different_mode():
@@ -335,3 +348,9 @@ def test_hold_is_recorded_in_history(tmp_path):
     u.target_temperature = 22.0
     asyncio.run(o.apply_to_units([u], NOW + timedelta(minutes=15), None, CFG, False, None, hist, None, o.UnitState(path)))
     assert [r["action"] for r in history_rows(hist)] == ["set", "hold"]
+
+
+def test_the_mismatch_names_the_mode_the_unit_is_in(caplog):
+    heat, dry = FakeUnit("a", 25.0), FakeUnit("b", 25.0, mode="dry")
+    run([heat, dry], SPLIT)
+    assert "b=dry" in caplog.text, caplog.text

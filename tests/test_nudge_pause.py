@@ -127,7 +127,7 @@ def test_the_live_run_routes_a_settle_pause(monkeypatch):
     o.set_control("pause", "on", TZ, CFG)
     called = []
 
-    async def fake_settle(args, cfg, tz, pause, until, text, breaker):
+    async def fake_settle(args, cfg, tz, pause, until, text, breaker, power_on=False):
         called.append(pause)
         return 0
     monkeypatch.setattr(o, "off_switch", fake_settle)
