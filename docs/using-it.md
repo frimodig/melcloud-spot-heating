@@ -165,7 +165,8 @@ the examples below), in the cooling season `[cool] temp` (23 C). The buttons sho
   return to the season's mode, the plan and auto fans.
 
 The PAUSE file holds the phase: `now <until>` while going there, `settle …` while the last write is
-due, empty when hands off. Each unit gets the last write once; a unit that can't be read gets it on
+due, empty when hands off. Any other text, or a file that can't be read, also means hands off,
+with an error in the log. Each unit gets the last write once; a unit that can't be read gets it on
 a later run, and the phase ends when every unit has had it. A unit that stays unreadable keeps the
 phase open (every run then fails, which the heartbeat reports); `--control pause off`, or taking it
 out of `[units] names`, ends it. Likewise when control comes back on: each unit returns to the plan

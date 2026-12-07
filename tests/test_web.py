@@ -71,6 +71,15 @@ def test_status_shows_the_controls_and_units_in_the_right_mode(tmp_path):
     with_client(go, tmp_path)
 
 
+def test_an_unreadable_pause_file_shows_control_off(tmp_path):
+    o.PAUSE_FILE.write_bytes(b"\xff\xfe")
+
+    async def go(c, runs):
+        r = await c.get("/api/status", headers=ME)
+        assert r.status == 200 and (await r.json())["mode"] == "paused"
+    with_client(go, tmp_path)
+
+
 def post(c, action, value="", confirm=False, headers=POST):
     return c.post("/api/action", json={"action": action, "value": value, "confirm": confirm}, headers=headers)
 

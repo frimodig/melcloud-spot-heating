@@ -1317,13 +1317,17 @@ def current_cut(cfg: dict, now: datetime) -> Optional[float]:
     return max(gaps) if gaps else None
 
 
-def read_pause_text() -> Optional[str]:
+def read_pause_text(path: Optional[Path] = None) -> Optional[str]:
     """The PAUSE file's text as it stands, None without one: what a run of the off switch compares
-    with before it moves the file on."""
+    with before it moves the file on. A file that can't be read gives "", a hold: control stays off
+    and the units are left as they are, as with an unreadable MAINTENANCE file."""
     try:
-        return PAUSE_FILE.read_text(encoding="utf-8").strip()
+        return (path or PAUSE_FILE).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return None
+    except (OSError, UnicodeDecodeError):
+        log.error("PAUSE file is unreadable: control stays off, the units are left as they are")
+        return ""
 
 
 def settle_text(at: datetime) -> str:
@@ -1336,11 +1340,13 @@ def read_pause(path: Path, tz: ZoneInfo) -> tuple:
     """PAUSE file: (None, None) when control is on; ("settle", None): the next run sets the off
     switch's temperature, then hands off; ("now", until): the units go to it at once, heating or
     cooling, until the rooms are there or `until`, then the same (off_switch); ("hold", None): hands
-    off. A `now` whose time can't be read counts as settle: control still goes off at that temperature."""
-    try:
-        text = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
+    off. A `now` whose time can't be read counts as settle: control still goes off at that temperature.
+    Anything else, and a file that can't be read (read_pause_text), is a hold."""
+    text = read_pause_text(path)
+    if text is None:
         return None, None
+    if text == "":
+        return "hold", None
     if text == "settle" or text.startswith("settle "):
         return "settle", None
     if text.startswith("now"):
@@ -1350,6 +1356,8 @@ def read_pause(path: Path, tz: ZoneInfo) -> tuple:
             log.error("PAUSE file says %r, not now <date-time>: setting the safe temperature instead", text[:40])
             return "settle", None
         return "now", until if until.tzinfo else until.replace(tzinfo=tz)
+    log.error("PAUSE file says %r, not settle, now <date-time> or nothing: control stays off, the units "
+              "are left as they are", text[:40])
     return "hold", None
 
 

@@ -148,6 +148,25 @@ def test_read_pause_tells_the_forms_apart():
     assert o.read_pause(o.PAUSE_FILE, TZ) == ("now", datetime(2026, 11, 10, 22, 0, tzinfo=TZ))
 
 
+def test_unknown_text_holds_and_says_so(caplog):
+    o.PAUSE_FILE.write_text("stop please\n")
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+    assert "PAUSE file says 'stop please'" in caplog.text
+
+
+def test_an_unreadable_file_holds_and_says_so(caplog):
+    o.PAUSE_FILE.write_bytes(b"settle \xff\xfe\n")
+    assert o.read_pause(o.PAUSE_FILE, TZ) == ("hold", None)
+    assert o.read_pause_text() is not None          # there is a file: the run compares against it
+    assert "PAUSE file is unreadable" in caplog.text
+
+
+def test_a_live_run_with_an_unreadable_file_holds(monkeypatch):
+    o.PAUSE_FILE.write_bytes(b"\xff\xfe")
+    a = Unit("Unit A", target=19.0)
+    assert live_run(monkeypatch, [a]) == 0 and a.writes == []
+
+
 def test_a_now_with_an_unreadable_time_still_switches_control_off_at_the_default():
     o.PAUSE_FILE.write_text("now soon\n")
     assert o.read_pause(o.PAUSE_FILE, TZ) == ("settle", None)
