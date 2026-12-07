@@ -171,6 +171,7 @@ def test_hold_while_going_there_sets_the_default_instead():
 
 # ---- whole runs ------------------------------------------------------------------------------
 
+# live_run loads config.toml (no outdoor groups); group cases use off_switch_run or apply_to_units with CFG.
 def live_run(monkeypatch, units, dry_run=False):
     async def login(session):
         return units
